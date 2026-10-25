@@ -13,6 +13,9 @@ import numpy as np
 from src.index_builder import INDEX_FILENAME
 from src.database import get_all_frame_metadata
 
+# Minimum CLIP similarity for a frame to match a query
+SIMILARITY_THRESHOLD = 0.25
+
 
 class TextEncoder(Protocol):
     def encode_text(self, query: str) -> np.ndarray: ...
@@ -103,11 +106,11 @@ def search_query(
     # Compute cosine similarity against every frame (inner product since embeddings are L2 normalized)
     scores = embeddings @ text_vector[0]
 
-     # Group high-scoring frames into time ranges.
+     # Group high-scoring frames into time ranges
     clips = group_matching_frames(
         records=records,
         scores=scores,
-        threshold=0.25,
+        threshold=SIMILARITY_THRESHOLD,
         sample_interval_sec=2.0,
         merge_gap_sec=2.0,
         min_frames=2,

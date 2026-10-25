@@ -5,7 +5,7 @@ from collections import defaultdict
 def group_matching_frames(
     records: list[dict],
     scores,
-    threshold: float = 0.20,
+    threshold: float = 0.25,
     sample_interval_sec: float = 2.0,
     merge_gap_sec: float = 2.0,
     min_frames: int = 2,

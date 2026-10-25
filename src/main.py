@@ -8,6 +8,7 @@ from pathlib import Path
 
 from src.index_builder import build_index, load_unindexed_records, remove_deleted_videos
 from src.search import format_hits, search_query
+from src import database
 from src.database import (
     get_frame_paths,
     initialize_database,
@@ -51,7 +52,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--output-dir",
         type=Path,
         default=Path("data/processed"),
-        help="Directory for frames and metadata.csv (default: data/processed).",
+        help="Directory for extracted frames (default: data/processed).",
     )
     extract.add_argument(
         "--interval",
@@ -71,7 +72,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--output-dir",
         type=Path,
         default=Path("data/processed"),
-        help="Processed-data directory with metadata.csv and frames/.",
+        help="Processed-data directory containing frames/ (default: data/processed).",
     )
     index.add_argument(
         "--index-dir",
@@ -120,7 +121,6 @@ def run_extract(args: argparse.Namespace) -> int:
     validate_extract_args(args)
     output_dir = args.output_dir.resolve()
     frames_dir = output_dir / "frames"
-    DB_PATH =  output_dir / "metadata.db"
     frames_dir.mkdir(parents=True, exist_ok=True)
 
     try:
@@ -185,7 +185,7 @@ def run_extract(args: argparse.Namespace) -> int:
     print(f"  Already indexed:  {already_indexed}")
     print(f"  Videos failed:    {failed}")
     print(f"  Frames extracted: {frames_written}")
-    print(f"  Metadata database: {DB_PATH.resolve()}")
+    print(f"  Metadata database: {database.DB_PATH.resolve()}")
     if skipped:
         print("  Skipped files:")
         for message in skipped:

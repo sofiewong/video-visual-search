@@ -149,7 +149,7 @@ def build_index(
 ) -> int:
     """
     Encode each frame to a 512-d CLIP vector and store them in FAISS.
-    metadata_csv: path of metadata record
+    records: metadata of each frame to encode
     index_dir: directory to save the index to
     frames_dir: optional frame directory
     batch_size: size of batch to process
