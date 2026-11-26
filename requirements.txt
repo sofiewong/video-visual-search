@@ -5,3 +5,5 @@ torch>=2.0.0
 openai-clip>=1.0.1
 faiss-cpu>=1.7.4
 pillow>=10.0.0
+datasets>=2.14.0
+matplotlib>=3.7.0

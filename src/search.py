@@ -4,6 +4,7 @@ from __future__ import annotations
 from src.clip_grouping import group_matching_frames
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -13,8 +14,26 @@ import numpy as np
 from src.index_builder import INDEX_FILENAME
 from src.database import get_all_frame_metadata
 
-# Minimum CLIP similarity for a frame to match a query
-SIMILARITY_THRESHOLD = 0.25
+# Minimum CLIP similarity for a frame to match a query, chosen by prompt
+# complexity. Longer, more specific prompts score higher against the frames
+# they describe, so they need a stricter cutoff; one or two word prompts
+# score lower and need a looser one. Values are the best-F1 thresholds per
+# complexity level from `python -m src.evaluate` (run it to retune).
+COMPLEXITY_THRESHOLDS = {
+    "simple": 0.22,    # 1-2 content words, e.g. "trees", "construction site"
+    "moderate": 0.25,  # 3-4 content words, e.g. "man in a black jacket"
+    "complex": 0.28,   # 5+ content words, e.g. "dump truck driving through a construction site"
+}
+# Most content words a prompt can have and still count as each level
+SIMPLE_MAX_WORDS = 2
+MODERATE_MAX_WORDS = 4
+
+# Words that add no visual detail, so they do not count toward complexity
+STOPWORDS = frozenset({
+    "a", "an", "the", "of", "in", "on", "at", "to", "with", "and", "or", "for",
+    "from", "by", "through", "into", "onto", "over", "under", "near", "is", "are",
+    "was", "were", "be", "being", "its", "it", "this", "that", "some", "while",
+})
 
 
 class TextEncoder(Protocol):
@@ -52,17 +71,51 @@ def load_faiss_index(index_dir: Path) -> tuple[faiss.Index, list[dict[str, Any]]
     return index, records
 
 
+def content_words(query: str) -> list[str]:
+    """Words in the query that describe something visible (stopwords removed)."""
+    return [w for w in re.findall(r"[a-z0-9']+", query.lower()) if w not in STOPWORDS]
+
+
+def prompt_complexity(query: str) -> str:
+    """Classify a query as "simple", "moderate", or "complex" by its content words."""
+    count = len(content_words(query))
+    if count <= SIMPLE_MAX_WORDS:
+        return "simple"
+    if count <= MODERATE_MAX_WORDS:
+        return "moderate"
+    return "complex"
+
+
+def get_similarity_threshold(query: str) -> float:
+    """Frame similarity threshold for the query, based on its complexity."""
+    return COMPLEXITY_THRESHOLDS[prompt_complexity(query)]
+
+
+def find_clips(records: list[dict], scores: np.ndarray, threshold: float) -> list[dict]:
+    """Group frames scoring at least threshold into clips."""
+    return group_matching_frames(
+        records=records,
+        scores=scores,
+        threshold=threshold,
+        sample_interval_sec=2.0,
+        merge_gap_sec=2.0,
+        min_frames=2,
+    )
+
+
 def search_query(
     query: str,
     index_dir: str | Path = "data/index",
     top_k: int = 5,
     encoder: TextEncoder | None = None,
+    threshold: float | None = None,
 ) -> list[dict]:
     """
     Encode query with CLIP and return the top matching videos.
 
     Each result holds every matched clip in that video, and videos are
-    ranked by their best clip score.
+    ranked by their best clip score. Frames match when their similarity is
+    at least threshold, which defaults to the one for the query's complexity.
     """
     if not query or not query.strip():
         raise ValueError("Query text must be non-empty.")
@@ -106,15 +159,12 @@ def search_query(
     # Compute cosine similarity against every frame (inner product since embeddings are L2 normalized)
     scores = embeddings @ text_vector[0]
 
-     # Group high-scoring frames into time ranges
-    clips = group_matching_frames(
-        records=records,
-        scores=scores,
-        threshold=SIMILARITY_THRESHOLD,
-        sample_interval_sec=2.0,
-        merge_gap_sec=2.0,
-        min_frames=2,
-    )
+    #stricter threshold for more detailed prompts
+    if threshold is None:
+        threshold = get_similarity_threshold(query)
+
+    # Group high-scoring frames into time ranges
+    clips = find_clips(records, scores, threshold)
 
     return group_clips_by_video(clips)[:top_k]
 
