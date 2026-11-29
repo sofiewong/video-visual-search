@@ -6,6 +6,9 @@ writes a queries file next to it, prefilled with the video's prop
 annotations and blank slots for the rest. Edit or fill in each query's text
 and the time ranges where it appears; those ranges are the ground truth.
 
+A query whose ranges are an empty list ([]) is a control: something the
+video never shows, so search should return nothing for it.
+
 Several samples are evaluated together: thresholds and the YOLO weight are
 tuned on the queries of all videos, and a cross-video check tunes on all
 but one video and scores the one left out.
@@ -38,11 +41,13 @@ from src.index_builder import (
 )
 from src.object_detector import DEFAULT_MODEL
 from src.search import (
-    COMPLEXITY_THRESHOLDS,
+    COMPLEXITY_LEVELS,
+    MATCH_MARGIN,
+    SCORE_FLOOR,
     YOLO_WEIGHT,
     combine_scores,
+    encode_query,
     find_clips,
-    get_similarity_threshold,
     load_faiss_index,
     prompt_complexity,
     query_classes,
@@ -54,13 +59,14 @@ from src.video_processor import make_video_id, process_video
 EVAL_DIR = Path("data/eval")
 FINEVIDEO_REPO = "HuggingFaceFV/finevideo"
 SAMPLE_INTERVAL_SEC = 2.0
-# Single threshold search used for every prompt before thresholds depended
-# on complexity, reported as the baseline the dynamic thresholds must beat
+# One fixed cutoff for every query, reported as the baseline the relative
+# cutoff must beat
 FIXED_THRESHOLD = 0.25
-# Thresholds tried when tuning each complexity level
-SWEEP_THRESHOLDS = np.round(np.arange(0.15, 0.36, 0.005), 3)
+# Score floors and match margins tried when tuning the cutoff
+SWEEP_FLOORS = np.round(np.arange(0.18, 0.301, 0.01), 3)
+SWEEP_MARGINS = np.round(np.arange(0.005, 0.0801, 0.005), 3)
 # Prompt complexity levels, simplest first
-LEVELS = list(COMPLEXITY_THRESHOLDS)
+LEVELS = list(COMPLEXITY_LEVELS)
 # YOLO weights tried when tuning how much detections add to CLIP scores
 SWEEP_YOLO_WEIGHTS = np.round(np.arange(0.0, 0.151, 0.01), 3)
 # Number of blank queries written for each downloaded video
@@ -249,7 +255,8 @@ def create_query_template(path: Path, metadata: dict) -> None:
 def load_queries(path: Path) -> list[dict]:
     """
     Read the filled-in queries. Slots with no query text are skipped, and so
-    are range pairs left blank.
+    are range pairs left blank. A query with "ranges": [] is a control that
+    should match nothing.
     """
     try:
         items = json.loads(path.read_text(encoding="utf-8"))
@@ -258,13 +265,17 @@ def load_queries(path: Path) -> list[dict]:
             text = item["query"].strip()
             if not text:
                 continue
+            if item["ranges"] == []:
+                queries.append({"query": text, "ranges": [], "control": True})
+                continue
             ranges = [
                 (parse_timestamp(start), parse_timestamp(end))
                 for start, end in item["ranges"]
                 if start.strip() or end.strip()
             ]
             if not ranges:
-                raise ValueError(f'query "{text}" has no time ranges')
+                raise ValueError(f'query "{text}" has no time ranges '
+                                 '(use "ranges": [] for a control query)')
             queries.append({"query": text, "ranges": ranges})
         return queries
     except (json.JSONDecodeError, KeyError, TypeError, ValueError, AttributeError) as exc:
@@ -334,6 +345,9 @@ def evaluate(eval_dir: Path, videos: list[dict], encoder,
     results: list[dict] = []
     #per query: its frames and scores, for the sweeps
     cases: list[dict] = []
+    #control queries, which should match nothing, and their cases
+    controls: list[dict] = []
+    control_cases: list[dict] = []
     video_info = []
     for video in videos:
         video_id = video["video_id"]
@@ -355,8 +369,9 @@ def evaluate(eval_dir: Path, videos: list[dict], encoder,
         })
 
         for query in video["queries"]:
-            relevant = np.array([in_ranges(t, query["ranges"]) for t in timestamps])
-            if not relevant.any():
+            control = bool(query.get("control"))
+            relevant = np.array([in_ranges(t, query["ranges"]) for t in timestamps], dtype=bool)
+            if not control and not relevant.any():
                 print(f'Skipped "{query["query"]}": its ranges contain no sampled frame '
                       f"(frames are {SAMPLE_INTERVAL_SEC:g}s apart)")
                 continue
@@ -372,13 +387,13 @@ def evaluate(eval_dir: Path, videos: list[dict], encoder,
             precision, recall, f1 = precision_recall(predicted, relevant)
 
             #frame scores as search computes them, for the sweeps
-            text_vector = np.asarray(encoder.encode_text(query["query"]), dtype=np.float32).reshape(-1)
-            clip_scores = video_embeddings @ text_vector
+            clip_scores = video_embeddings @ encode_query(encoder, query["query"])
             classes = query_classes(query["query"])
             object_scores = yolo_scores(classes, len(records))[rows]
             scores = combine_scores(clip_scores, object_scores, yolo_weight)
             complexity = prompt_complexity(query["query"])
-            threshold = get_similarity_threshold(query["query"])
+            #search's cutoff for this video
+            threshold = max(SCORE_FLOOR, float(scores.max()) - MATCH_MARGIN)
             cases.append({
                 "sample": video["sample"],
                 "complexity": complexity,
@@ -390,7 +405,8 @@ def evaluate(eval_dir: Path, videos: list[dict], encoder,
             })
 
             #the same query searched with CLIP alone
-            clip_predicted = clip_frames(video_records, timestamps, clip_scores, threshold)
+            clip_cutoff = max(SCORE_FLOOR, float(clip_scores.max()) - MATCH_MARGIN)
+            clip_predicted = clip_frames(video_records, timestamps, clip_scores, clip_cutoff)
             clip_precision, clip_recall, clip_f1 = precision_recall(clip_predicted, relevant)
 
             #which frames were hits, false alarms, and misses
@@ -406,6 +422,24 @@ def evaluate(eval_dir: Path, videos: list[dict], encoder,
                 ]
                 for outcome, mask in outcomes.items()
             }
+
+            if control:
+                control_cases.append(cases.pop())
+                controls.append({
+                    "query": query["query"],
+                    "ranges": [],
+                    "sample": video["sample"],
+                    "video_id": video_id,
+                    "video_path": video_records[0]["video_path"],
+                    "objects": classes,
+                    "cutoff": threshold,
+                    "max_score": float(scores.max()),
+                    "predicted_frames": int(predicted.sum()),
+                    "clips": [(clip["start_sec"], clip["end_sec"]) for clip in clips],
+                    "passed": not clips,
+                    "frames": {"fp": frames["fp"]},
+                })
+                continue
 
             results.append({
                 **query,
@@ -438,40 +472,48 @@ def evaluate(eval_dir: Path, videos: list[dict], encoder,
     if not results:
         raise RuntimeError("No query covers any sampled frame.")
 
-    sweep = MaskCache(cases)
+    #controls are scored after the queries, at the end of the cache
+    sweep = MaskCache(cases + control_cases)
     everything = list(range(len(cases)))
+    control_idxs = list(range(len(cases), len(cases) + len(control_cases)))
     for info in video_info:
         idxs = [i for i in everything if cases[i]["sample"] == info["sample"]]
         info["summary"] = summarize([results[i] for i in idxs], sweep, idxs, yolo_weight)
+        info["summary"]["controls_passed"] = sum(
+            c["passed"] for c in controls if c["sample"] == info["sample"])
+        info["summary"]["num_controls"] = sum(c["sample"] == info["sample"] for c in controls)
 
-    #micro-averaged precision/recall of each complexity level over a sweep of thresholds
+    #micro-averaged precision/recall of each complexity level over a sweep of margins
     curves = {}
+    levels = {}
     for level in LEVELS:
         level_idxs = [i for i in everything if cases[i]["complexity"] == level]
-        if level_idxs:
-            curves[level] = sweep.level_curve(level_idxs, yolo_weight)
-
-    levels = {}
-    for level, curve in curves.items():
-        threshold = COMPLEXITY_THRESHOLDS[level]
+        if not level_idxs:
+            continue
+        curves[level] = sweep.margin_curve(level_idxs, yolo_weight, SCORE_FLOOR)
         levels[level] = {
-            "threshold": threshold,
-            "num_queries": sum(r["complexity"] == level for r in results),
-            "current": point_at(curve, threshold),
-            "fixed": point_at(curve, FIXED_THRESHOLD),
-            "best": best_point(curve),
+            "num_queries": len(level_idxs),
+            "current": sweep.macro(level_idxs, yolo_weight, SCORE_FLOOR, MATCH_MARGIN),
+            "best_margin": max(
+                SWEEP_MARGINS,
+                key=lambda m: sweep.macro(level_idxs, yolo_weight, SCORE_FLOOR, m)["macro_f1"],
+            ).item(),
         }
 
-    joint = joint_tuning(sweep, everything)
+    joint = joint_tuning(sweep, everything, control_idxs)
+    summary = summarize(results, sweep, everything, yolo_weight)
+    summary["controls_passed"] = sum(c["passed"] for c in controls)
+    summary["num_controls"] = len(controls)
     return {
         "videos": video_info,
-        "summary": summarize(results, sweep, everything, yolo_weight),
+        "summary": summary,
         "queries": results,
+        "controls": controls,
         "curves": curves,
         "levels": levels,
         "yolo_sweep": yolo_weight_curve(sweep, everything),
         "joint": joint,
-        "cross_video": cross_video_check(sweep, cases, yolo_weight),
+        "cross_video": cross_video_check(sweep, cases, control_cases),
     }
 
 
@@ -479,7 +521,7 @@ def summarize(results: list[dict], sweep: "MaskCache", idxs: list[int],
               yolo_weight: float) -> dict:
     """Macro scores of these queries, searched with and without YOLO."""
     fixed = [
-        precision_recall(sweep.mask(i, yolo_weight, FIXED_THRESHOLD), sweep.cases[i]["relevant"])
+        precision_recall(sweep.mask_at(i, yolo_weight, FIXED_THRESHOLD), sweep.cases[i]["relevant"])
         for i in idxs
     ]
     relevant = np.concatenate([sweep.cases[i]["relevant"] for i in idxs])
@@ -523,140 +565,123 @@ def summarize(results: list[dict], sweep: "MaskCache", idxs: list[int],
 
 class MaskCache:
     """
-    Frames inside the returned clips for each query, YOLO weight, and
-    threshold in SWEEP_THRESHOLDS, computed once and reused by every sweep.
+    Frames inside the returned clips for each query, YOLO weight, and cutoff,
+    computed once and reused by every sweep. The frames above a cutoff fully
+    decide the clips, so masks are cached by how many frames are above it.
     """
 
     def __init__(self, cases: list[dict]) -> None:
         self.cases = cases
-        self._masks: dict[tuple[int, float], np.ndarray] = {}
+        self._scores: dict[tuple[int, float], np.ndarray] = {}
+        self._masks: dict[tuple[int, float, int], np.ndarray] = {}
 
     def scores(self, i: int, weight: float) -> np.ndarray:
-        case = self.cases[i]
-        return combine_scores(case["clip"], case["objects"], weight)
-
-    def masks(self, i: int, weight: float) -> np.ndarray:
-        """(thresholds, frames) mask of predicted frames at every sweep threshold."""
         key = (i, round(float(weight), 6))
+        if key not in self._scores:
+            case = self.cases[i]
+            self._scores[key] = combine_scores(case["clip"], case["objects"], weight)
+        return self._scores[key]
+
+    def cutoff(self, i: int, weight: float, floor: float, margin: float) -> float:
+        """Search's cutoff for this query: within margin of its best frame, at least floor."""
+        return max(floor, float(self.scores(i, weight).max()) - margin)
+
+    def mask_at(self, i: int, weight: float, cutoff: float) -> np.ndarray:
+        """Predicted frames of query i at this cutoff."""
+        scores = self.scores(i, weight)
+        key = (i, round(float(weight), 6), int(np.count_nonzero(scores >= cutoff)))
         if key not in self._masks:
             case = self.cases[i]
-            scores = self.scores(i, weight)
-            self._masks[key] = np.stack([
-                clip_frames(case["records"], case["timestamps"], scores, threshold)
-                for threshold in SWEEP_THRESHOLDS
-            ])
+            self._masks[key] = clip_frames(case["records"], case["timestamps"], scores, cutoff)
         return self._masks[key]
 
-    def mask(self, i: int, weight: float, threshold: float) -> np.ndarray:
-        matches = np.flatnonzero(np.isclose(SWEEP_THRESHOLDS, threshold))
-        if matches.size:
-            return self.masks(i, weight)[matches[0]]
-        case = self.cases[i]
-        return clip_frames(case["records"], case["timestamps"], self.scores(i, weight), threshold)
+    def mask(self, i: int, weight: float, floor: float, margin: float) -> np.ndarray:
+        return self.mask_at(i, weight, self.cutoff(i, weight, floor, margin))
 
-    def level_curve(self, idxs: list[int], weight: float) -> list[dict]:
+    def macro(self, idxs: list[int], weight: float, floor: float, margin: float) -> dict:
+        """Macro precision, recall, F1, and mAP of these queries at these settings."""
+        scores = [precision_recall(self.mask(i, weight, floor, margin), self.cases[i]["relevant"])
+                  for i in idxs]
+        aps = [average_precision(self.scores(i, weight), self.cases[i]["relevant"]) for i in idxs]
+        return {
+            "macro_precision": float(np.mean([s[0] for s in scores])),
+            "macro_recall": float(np.mean([s[1] for s in scores])),
+            "macro_f1": float(np.mean([s[2] for s in scores])),
+            "map": float(np.mean(aps)),
+        }
+
+    def controls_passed(self, idxs: list[int], weight: float, floor: float, margin: float) -> int:
+        """How many of these control queries return no clip at these settings."""
+        return sum(not self.mask(i, weight, floor, margin).any() for i in idxs)
+
+    def margin_curve(self, idxs: list[int], weight: float, floor: float) -> list[dict]:
         """
         Micro-averaged precision, recall, and F1 of these queries' predicted
-        frames at every threshold in SWEEP_THRESHOLDS.
+        frames at every margin in SWEEP_MARGINS.
         """
         relevant = np.concatenate([self.cases[i]["relevant"] for i in idxs])
-        stacked = np.concatenate([self.masks(i, weight) for i in idxs], axis=1)
         curve = []
-        for threshold, predicted in zip(SWEEP_THRESHOLDS, stacked):
-            #precision is undefined when no clip is returned
-            if not predicted.any():
-                continue
+        for margin in SWEEP_MARGINS:
+            predicted = np.concatenate([self.mask(i, weight, floor, margin) for i in idxs])
             precision, recall, f1 = precision_recall(predicted, relevant)
-            curve.append({"threshold": float(threshold), "precision": precision,
+            curve.append({"margin": float(margin), "precision": precision,
                           "recall": recall, "f1": f1})
         return curve
 
-    def query_scores(self, i: int, weight: float) -> np.ndarray:
-        """(thresholds, 2) precision and F1 of one query at every sweep threshold."""
-        key = (i, round(float(weight), 6), "pf")
-        if key not in self._masks:
-            relevant = self.cases[i]["relevant"]
-            self._masks[key] = np.array([
-                [p, f1] for p, _, f1 in
-                (precision_recall(mask, relevant) for mask in self.masks(i, weight))
-            ])
-        return self._masks[key]
-
-    def tune_thresholds(self, idxs: list[int], weight: float) -> dict[str, float]:
-        """
-        Threshold of each complexity level with the best mean F1 over its
-        queries, so the thresholds together maximize macro F1 (each query's
-        F1 depends only on its own level's threshold). Ties go to the
-        threshold with higher mean precision.
-        """
-        thresholds = dict(COMPLEXITY_THRESHOLDS)
-        for level in LEVELS:
-            level_idxs = [i for i in idxs if self.cases[i]["complexity"] == level]
-            if not level_idxs:
-                continue
-            mean = np.mean([self.query_scores(i, weight) for i in level_idxs], axis=0)
-            best = max(range(len(SWEEP_THRESHOLDS)),
-                       key=lambda t: (round(mean[t, 1], 6), mean[t, 0]))
-            thresholds[level] = float(SWEEP_THRESHOLDS[best])
-        return thresholds
-
-    def macro(self, idxs: list[int], weight: float, thresholds: dict[str, float]) -> dict:
-        """Macro F1 and mAP of these queries at these settings."""
-        f1s, aps = [], []
-        for i in idxs:
-            case = self.cases[i]
-            predicted = self.mask(i, weight, thresholds[case["complexity"]])
-            f1s.append(precision_recall(predicted, case["relevant"])[2])
-            aps.append(average_precision(self.scores(i, weight), case["relevant"]))
-        return {"macro_f1": float(np.mean(f1s)), "map": float(np.mean(aps))}
+    def tune(self, idxs: list[int], weight: float) -> dict:
+        """Floor and margin with the best macro F1 on these queries at this YOLO weight."""
+        best = None
+        for floor in SWEEP_FLOORS:
+            for margin in SWEEP_MARGINS:
+                point = {"weight": float(weight), "floor": float(floor), "margin": float(margin),
+                         **self.macro(idxs, weight, floor, margin)}
+                if best is None or (round(point["macro_f1"], 6), point["map"]) > (
+                        round(best["macro_f1"], 6), best["map"]):
+                    best = point
+        return best
 
 
 def yolo_weight_curve(sweep: MaskCache, idxs: list[int]) -> list[dict]:
     """
-    Macro F1 and mAP at every weight in SWEEP_YOLO_WEIGHTS, with each query
-    at its current complexity threshold. Weight 0 is CLIP alone. The object_
-    scores cover only the queries that name a COCO class.
+    Macro F1 and mAP at every weight in SWEEP_YOLO_WEIGHTS, at the current
+    floor and margin. Weight 0 is CLIP alone. The object_ scores cover only
+    the queries that name a COCO class.
     """
     with_objects = [i for i in idxs if sweep.cases[i]["objects"].any()]
     curve = []
     for weight in SWEEP_YOLO_WEIGHTS:
-        point = {"weight": float(weight),
-                 **sweep.macro(idxs, weight, COMPLEXITY_THRESHOLDS)}
-        objects = (sweep.macro(with_objects, weight, COMPLEXITY_THRESHOLDS)
+        point = {"weight": float(weight), **sweep.macro(idxs, weight, SCORE_FLOOR, MATCH_MARGIN)}
+        objects = (sweep.macro(with_objects, weight, SCORE_FLOOR, MATCH_MARGIN)
                    if with_objects else {"macro_f1": 0.0, "map": 0.0})
         point.update({"object_macro_f1": objects["macro_f1"], "object_map": objects["map"]})
         curve.append(point)
     return curve
 
 
-def joint_tuning(sweep: MaskCache, idxs: list[int]) -> dict:
+def joint_tuning(sweep: MaskCache, idxs: list[int], control_idxs: list[int] = ()) -> dict:
     """
-    For each YOLO weight, the best-F1 threshold of each complexity level and
-    the macro F1 and mAP they give. The best weight has the highest macro F1.
+    For each YOLO weight, the floor and margin with the best macro F1 on
+    these queries. The best weight has the highest macro F1. Each point
+    also counts the control queries that return nothing at its settings.
     """
-    curve = []
-    for weight in SWEEP_YOLO_WEIGHTS:
-        thresholds = sweep.tune_thresholds(idxs, weight)
-        curve.append({"weight": float(weight), "thresholds": thresholds,
-                      **sweep.macro(idxs, weight, thresholds)})
+    curve = [sweep.tune(idxs, weight) for weight in SWEEP_YOLO_WEIGHTS]
     best = max(curve, key=lambda p: (round(p["macro_f1"], 6), p["map"]))
-    current = sweep.macro(idxs, YOLO_WEIGHT, COMPLEXITY_THRESHOLDS)
-    return {"curve": curve, "best": best, "current": current}
+    current = {"weight": YOLO_WEIGHT, "floor": SCORE_FLOOR, "margin": MATCH_MARGIN,
+               **sweep.macro(idxs, YOLO_WEIGHT, SCORE_FLOOR, MATCH_MARGIN)}
+    for point in curve + [current]:
+        point["controls_passed"] = sweep.controls_passed(
+            list(control_idxs), point["weight"], point["floor"], point["margin"])
+    return {"curve": curve, "best": best, "current": current,
+            "num_controls": len(control_idxs)}
 
 
-def tune_settings(sweep: MaskCache, idxs: list[int]) -> tuple[float, dict[str, float]]:
-    """YOLO weight and complexity thresholds with the best macro F1 on these queries."""
-    best = max(joint_tuning(sweep, idxs)["curve"],
-               key=lambda p: (round(p["macro_f1"], 6), p["map"]))
-    return best["weight"], best["thresholds"]
-
-
-def cross_video_check(sweep: MaskCache, cases: list[dict], yolo_weight: float) -> list[dict]:
+def cross_video_check(sweep: MaskCache, cases: list[dict],
+                      control_cases: list[dict] = ()) -> list[dict]:
     """
-    Tune the YOLO weight and thresholds on every other video, then score the
-    video left out, to see whether tuned settings carry over to new videos.
-    Also reports the current settings and settings tuned on the video itself
-    (an upper bound, since it is tuned on its own answers).
+    Tune the YOLO weight, floor, and margin on every other video, then score
+    the video left out, to see whether tuned settings carry over to new
+    videos. Also reports the current settings and settings tuned on the
+    video itself (an upper bound, since it is tuned on its own answers).
     """
     samples = sorted({case["sample"] for case in cases})
     if len(samples) < 2:
@@ -665,16 +690,26 @@ def cross_video_check(sweep: MaskCache, cases: list[dict], yolo_weight: float) -
     for sample in samples:
         test = [i for i, case in enumerate(cases) if case["sample"] == sample]
         train = [i for i, case in enumerate(cases) if case["sample"] != sample]
-        weight, thresholds = tune_settings(sweep, train)
-        own_weight, own_thresholds = tune_settings(sweep, test)
+        test_controls = [len(cases) + j for j, case in enumerate(control_cases)
+                         if case["sample"] == sample]
+        others = joint_tuning(sweep, train)["best"]
+        itself = joint_tuning(sweep, test)["best"]
+
+        def passed(point: dict) -> int:
+            return sweep.controls_passed(test_controls, point["weight"], point["floor"],
+                                         point["margin"])
+
+        current = {"weight": YOLO_WEIGHT, "floor": SCORE_FLOOR, "margin": MATCH_MARGIN}
         checks.append({
             "sample": sample,
             "num_queries": len(test),
-            "current": sweep.macro(test, yolo_weight, COMPLEXITY_THRESHOLDS),
-            "tuned_on_others": {"weight": weight, "thresholds": thresholds,
-                                **sweep.macro(test, weight, thresholds)},
-            "tuned_on_itself": {"weight": own_weight, "thresholds": own_thresholds,
-                                **sweep.macro(test, own_weight, own_thresholds)},
+            "num_controls": len(test_controls),
+            "current": {**sweep.macro(test, YOLO_WEIGHT, SCORE_FLOOR, MATCH_MARGIN),
+                        "controls_passed": passed(current)},
+            "tuned_on_others": {**others, **sweep.macro(test, others["weight"],
+                                                        others["floor"], others["margin"]),
+                                "controls_passed": passed(others)},
+            "tuned_on_itself": {**itself, "controls_passed": passed(itself)},
         })
     return checks
 
@@ -686,19 +721,6 @@ def clip_frames(records: list[dict], timestamps: np.ndarray, scores: np.ndarray,
     return np.array([
         any(clip["start_sec"] <= t <= clip["end_sec"] for clip in clips) for t in timestamps
     ], dtype=bool)
-
-
-def point_at(curve: list[dict], threshold: float) -> dict:
-    """Curve point at this threshold, or zeros if search returned nothing there."""
-    for point in curve:
-        if abs(point["threshold"] - threshold) < 1e-9:
-            return point
-    return {"threshold": threshold, "precision": 0.0, "recall": 0.0, "f1": 0.0}
-
-
-def best_point(curve: list[dict]) -> dict:
-    """Highest-F1 point, breaking ties by precision."""
-    return max(curve, key=lambda point: (round(point["f1"], 6), point["precision"]))
 
 
 def _style_axes(ax) -> None:
@@ -734,7 +756,7 @@ def _query_dir(out_dir: Path, number: int, query: dict) -> Path:
 def _queries_by_video(results: dict) -> dict[str, list[tuple[int, dict]]]:
     """(number, query) pairs of each video path, numbered from 1 within each video."""
     by_video: dict[str, list[tuple[int, dict]]] = {}
-    for query in results["queries"]:
+    for query in results["queries"] + results.get("controls", []):
         pairs = by_video.setdefault(query["video_path"], [])
         pairs.append((len(pairs) + 1, query))
     return by_video
@@ -931,18 +953,18 @@ def plot_results(results: dict, out_dir: Path) -> list[Path]:
     curves = results["curves"]
     levels = results["levels"]
 
-    #precision-recall curve of each complexity level over the threshold sweep
+    #precision-recall curve of each complexity level over the margin sweep
     fig, ax = plt.subplots(figsize=(6.5, 5), facecolor=COLORS["surface"])
     _style_axes(ax)
     for level, curve in curves.items():
         color = LEVEL_COLORS[level]
         ax.plot([p["recall"] for p in curve], [p["precision"] for p in curve],
                 color=color, linewidth=2, label=f"{level.capitalize()} prompts")
-        #mark the threshold search uses for this level
-        point = levels[level]["current"]
+        #mark the margin search uses
+        point = min(curve, key=lambda p: abs(p["margin"] - MATCH_MARGIN))
         ax.scatter([point["recall"]], [point["precision"]], s=60, zorder=3,
                    color=color, edgecolor=COLORS["surface"], linewidth=2)
-        ax.annotate(f"{level} @ {point['threshold']:.2f}",
+        ax.annotate(f"{level} @ {point['margin']:.3f}",
                     (point["recall"], point["precision"]), xytext=(6, 6),
                     textcoords="offset points", fontsize=8, color=COLORS["text"])
     ax.axhline(summary["baseline_precision"], color=COLORS["muted"], linewidth=1,
@@ -951,7 +973,7 @@ def plot_results(results: dict, out_dir: Path) -> list[Path]:
     ax.set_ylim(0, 1.02)
     ax.set_xlabel("Recall", color=COLORS["muted"])
     ax.set_ylabel("Precision", color=COLORS["muted"])
-    ax.set_title("Precision-recall by prompt complexity (dots: search thresholds)",
+    ax.set_title("Precision-recall by prompt complexity over match margins (dots: search)",
                  loc="left", color=COLORS["text"], fontsize=11)
     ax.legend(loc="lower left", frameon=False, fontsize=8)
     fig.tight_layout()
@@ -959,32 +981,32 @@ def plot_results(results: dict, out_dir: Path) -> list[Path]:
     if _save_figure(fig, path):
         paths.append(path)
 
-    #F1 at each threshold, one line per complexity level
+    #F1 at each margin, one line per complexity level
     fig, ax = plt.subplots(figsize=(6.5, 4.5), facecolor=COLORS["surface"])
     _style_axes(ax)
     for level, curve in curves.items():
         color = LEVEL_COLORS[level]
-        ax.plot([p["threshold"] for p in curve], [p["f1"] for p in curve],
+        ax.plot([p["margin"] for p in curve], [p["f1"] for p in curve],
                 color=color, linewidth=2, label=f"{level.capitalize()} prompts")
-        point = levels[level]["current"]
-        ax.scatter([point["threshold"]], [point["f1"]], s=60, zorder=3,
+        point = min(curve, key=lambda p: abs(p["margin"] - MATCH_MARGIN))
+        ax.scatter([point["margin"]], [point["f1"]], s=60, zorder=3,
                    color=color, edgecolor=COLORS["surface"], linewidth=2)
-        ax.annotate(f"{point['threshold']:.2f}: F1={point['f1']:.2f}",
-                    (point["threshold"], point["f1"]), xytext=(6, 6),
+        ax.annotate(f"F1={point['f1']:.2f}",
+                    (point["margin"], point["f1"]), xytext=(6, 6),
                     textcoords="offset points", fontsize=8, color=COLORS["text"])
-    #the old single threshold, for comparison
-    ax.axvline(FIXED_THRESHOLD, color=COLORS["muted"], linewidth=1, linestyle="--")
-    ax.annotate(f"fixed {FIXED_THRESHOLD:.2f}", (FIXED_THRESHOLD, 0.02), xytext=(6, 0),
+    ax.axvline(MATCH_MARGIN, color=COLORS["muted"], linewidth=1, linestyle=":")
+    ax.annotate(f"search {MATCH_MARGIN:.3f}", (MATCH_MARGIN, 0.96), xytext=(6, 0),
                 textcoords="offset points", fontsize=8, color=COLORS["muted"])
-    ax.set_xlim(SWEEP_THRESHOLDS[0], SWEEP_THRESHOLDS[-1])
+    ax.set_xlim(SWEEP_MARGINS[0], SWEEP_MARGINS[-1])
     ax.set_ylim(0, 1.02)
-    ax.set_xlabel("Frame score threshold", color=COLORS["muted"])
-    ax.set_ylabel("F1", color=COLORS["muted"])
-    ax.set_title("F1 by threshold and prompt complexity (dots: search thresholds)",
+    ax.set_xlabel(f"Match margin below the best frame (floor {SCORE_FLOOR:.2f})",
+                  color=COLORS["muted"])
+    ax.set_ylabel("F1 (micro, per level)", color=COLORS["muted"])
+    ax.set_title("F1 by match margin and prompt complexity",
                  loc="left", color=COLORS["text"], fontsize=11)
-    ax.legend(loc="upper left", frameon=False, fontsize=8)
+    ax.legend(loc="lower right", frameon=False, fontsize=8)
     fig.tight_layout()
-    path = out_dir / "f1_by_threshold.png"
+    path = out_dir / "f1_by_margin.png"
     if _save_figure(fig, path):
         paths.append(path)
 
@@ -1021,8 +1043,8 @@ def plot_results(results: dict, out_dir: Path) -> list[Path]:
     return paths
 
 
-def _format_thresholds(thresholds: dict[str, float]) -> str:
-    return " ".join(f"{level[0]}={thresholds[level]:.3f}" for level in LEVELS)
+def _format_settings(point: dict) -> str:
+    return f"w={point['weight']:.2f} floor={point['floor']:.2f} margin={point['margin']:.3f}"
 
 
 def _summary_lines(summary: dict) -> list[str]:
@@ -1030,7 +1052,7 @@ def _summary_lines(summary: dict) -> list[str]:
         f"Macro precision: {summary['macro_precision']:.3f}",
         f"Macro recall:    {summary['macro_recall']:.3f}",
         f"Macro F1:        {summary['macro_f1']:.3f}",
-        f"Fixed {summary['fixed_threshold']:.2f} threshold: "
+        f"Fixed {summary['fixed_threshold']:.2f} cutoff instead: "
         f"P={summary['fixed_macro_precision']:.3f} R={summary['fixed_macro_recall']:.3f} "
         f"F1={summary['fixed_macro_f1']:.3f}",
         f"mAP:             {summary['map']:.3f}",
@@ -1073,21 +1095,34 @@ def format_report(results: dict) -> str:
                 f"{','.join(r['objects']) or '-':<8} {_shorten(r['query'], 70)}"
             )
         summary = video["summary"]
-        lines += [
+        lines.append(
             f"  {summary['num_queries']} queries: macro F1 {summary['macro_f1']:.3f} "
             f"(CLIP only {summary['clip_macro_f1']:.3f})   "
-            f"mAP {summary['map']:.3f} (CLIP only {summary['clip_map']:.3f})",
-            "",
-        ]
+            f"mAP {summary['map']:.3f} (CLIP only {summary['clip_map']:.3f})"
+        )
+        video_controls = [c for c in results.get("controls", []) if c["sample"] == video["sample"]]
+        if video_controls:
+            lines += ["", f"  Controls (should match nothing): "
+                          f"{summary['controls_passed']}/{summary['num_controls']} returned nothing",
+                      f"  {'result':<6} {'cutoff':>6} {'max':>6} {'frames':>6}  query"]
+            for c in video_controls:
+                lines.append(
+                    f"  {'pass' if c['passed'] else 'FAIL':<6} {c['cutoff']:6.3f} "
+                    f"{c['max_score']:6.3f} {c['predicted_frames']:6d}  {c['query']}"
+                )
+        lines.append("")
 
     if len(results["videos"]) > 1:
         lines += [f"All {len(results['videos'])} videos together:"]
     lines += _summary_lines(results["summary"])
+    if results["summary"].get("num_controls"):
+        lines.append(f"Controls returning nothing: {results['summary']['controls_passed']}"
+                     f"/{results['summary']['num_controls']}")
 
     summary = results["summary"]
     sweep = results.get("yolo_sweep", [])
     if sweep:
-        lines += ["", "YOLO weight sweep (complexity thresholds unchanged; 0 = CLIP only):",
+        lines += ["", "YOLO weight sweep (floor and margin unchanged; 0 = CLIP only):",
                   f"  {'weight':>6} {'F1':>6} {'mAP':>6} {'objF1':>6} {'objmAP':>6}"]
         for point in sweep:
             mark = "  <- search" if abs(point["weight"] - summary["yolo_weight"]) < 1e-9 else ""
@@ -1096,37 +1131,33 @@ def format_report(results: dict) -> str:
                 f"{point['object_macro_f1']:6.3f} {point['object_map']:6.3f}{mark}"
             )
 
-    lines += ["", "Thresholds by prompt complexity (micro-averaged over each level's queries):"]
+    lines += ["", "By prompt complexity (current settings):"]
     for level, info in results["levels"].items():
-        current, fixed, best = info["current"], info["fixed"], info["best"]
+        current = info["current"]
         lines.append(
             f"  {level:<9} {info['num_queries']:2d} queries  "
-            f"search {current['threshold']:.3f}: P={current['precision']:.2f} "
-            f"R={current['recall']:.2f} F1={current['f1']:.2f}  |  "
-            f"fixed {fixed['threshold']:.2f}: F1={fixed['f1']:.2f}  |  "
-            f"best {best['threshold']:.3f}: P={best['precision']:.2f} "
-            f"R={best['recall']:.2f} F1={best['f1']:.2f}"
+            f"P={current['macro_precision']:.2f} R={current['macro_recall']:.2f} "
+            f"F1={current['macro_f1']:.2f}  |  best margin for this level alone: "
+            f"{info['best_margin']:.3f}"
         )
 
     joint = results["joint"]
-    lines += ["", "Joint tuning (best threshold per level at each YOLO weight, all queries):",
-              f"  {'weight':>6} {'F1':>6} {'mAP':>6}  thresholds (simple, moderate, complex)"]
+    num_controls = joint.get("num_controls", 0)
+    lines += ["", "Joint tuning (best floor and margin at each YOLO weight, all queries; "
+                  "ctrl = controls returning nothing):",
+              f"  {'weight':>6} {'F1':>6} {'mAP':>6} {'floor':>6} {'margin':>6} {'ctrl':>6}"]
     for point in joint["curve"]:
-        mark = "  <- best" if point is joint["best"] or point == joint["best"] else ""
-        lines.append(f"  {point['weight']:6.2f} {point['macro_f1']:6.3f} {point['map']:6.3f}  "
-                     f"{_format_thresholds(point['thresholds'])}{mark}")
+        mark = "  <- best" if point == joint["best"] else ""
+        lines.append(f"  {point['weight']:6.2f} {point['macro_f1']:6.3f} {point['map']:6.3f} "
+                     f"{point['floor']:6.2f} {point['margin']:6.3f} "
+                     f"{point['controls_passed']:>3}/{num_controls:<2}{mark}")
     best, current = joint["best"], joint["current"]
-    lines.append(
-        f"  Current settings (weight {YOLO_WEIGHT:.2f}, "
-        f"{_format_thresholds(COMPLEXITY_THRESHOLDS)}): "
-        f"F1 {current['macro_f1']:.3f}  mAP {current['map']:.3f}"
-    )
-    if (abs(best["weight"] - YOLO_WEIGHT) > 1e-9
-            or any(abs(best["thresholds"][l] - COMPLEXITY_THRESHOLDS[l]) > 1e-9 for l in LEVELS)):
-        lines.append(
-            f"  Best: weight {best['weight']:.2f}, {_format_thresholds(best['thresholds'])} "
-            f"(update YOLO_WEIGHT and COMPLEXITY_THRESHOLDS in src/search.py to use them)"
-        )
+    lines.append(f"  Current settings ({_format_settings(current)}): "
+                 f"F1 {current['macro_f1']:.3f}  mAP {current['map']:.3f}  "
+                 f"controls {current['controls_passed']}/{num_controls}")
+    if any(abs(best[k] - current[k]) > 1e-9 for k in ("weight", "floor", "margin")):
+        lines.append(f"  Best: {_format_settings(best)} (update YOLO_WEIGHT, SCORE_FLOOR, "
+                     "and MATCH_MARGIN in src/search.py to use them)")
 
     checks = results.get("cross_video", [])
     if checks:
@@ -1134,13 +1165,14 @@ def format_report(results: dict) -> str:
                       "show how well tuning carries over):"]
         for check in checks:
             others, itself = check["tuned_on_others"], check["tuned_on_itself"]
+            ctrl = lambda point: (f", ctrl {point['controls_passed']}/{check['num_controls']}"
+                                  if check.get("num_controls") else "")
             lines.append(
                 f"  video {check['sample']} ({check['num_queries']} queries): "
-                f"current {check['current']['macro_f1']:.3f}  |  "
-                f"tuned on other videos {others['macro_f1']:.3f} "
-                f"(w={others['weight']:.2f} {_format_thresholds(others['thresholds'])})  |  "
-                f"tuned on itself {itself['macro_f1']:.3f} "
-                f"(w={itself['weight']:.2f} {_format_thresholds(itself['thresholds'])})"
+                f"current {check['current']['macro_f1']:.3f}{ctrl(check['current'])}  |  "
+                f"tuned on other videos {others['macro_f1']:.3f}{ctrl(others)} "
+                f"({_format_settings(others)})  |  "
+                f"tuned on itself {itself['macro_f1']:.3f}{ctrl(itself)} ({_format_settings(itself)})"
             )
     return "\n".join(lines)
 

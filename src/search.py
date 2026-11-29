@@ -14,20 +14,34 @@ import numpy as np
 from src.index_builder import INDEX_FILENAME
 from src.database import get_all_frame_metadata, get_class_confidences
 
-# Minimum CLIP similarity for a frame to match a query, chosen by prompt
-# complexity. Longer, more specific prompts score higher against the frames
-# they describe, so they need a stricter cutoff; one or two word prompts
-# score lower and need a looser one. Values were tuned together with
-# YOLO_WEIGHT for the best macro F1 over the queries of both evaluation
-# videos (`python -m src.evaluate --skip 0 1063`; run it to retune).
-COMPLEXITY_THRESHOLDS = {
-    "simple": 0.22,    # 1-2 content words, e.g. "trees", "construction site"
-    "moderate": 0.26,  # 3-4 content words, e.g. "man in a black jacket"
-    "complex": 0.305,  # 5+ content words, e.g. "dump truck driving through a construction site"
-}
+# A frame matches a query when its score is within MATCH_MARGIN of the best
+# frame of its video, and at least SCORE_FLOOR. CLIP scores sit on a
+# different scale for every query, so a cutoff relative to the best frame
+# fits each query; the floor keeps a video that does not show the query at
+# all from returning its least-bad frames. Tuned together with YOLO_WEIGHT
+# for the best macro F1 over the three evaluation videos
+# (`python -m src.evaluate --skip 0 1063 609`; run it to retune).
+SCORE_FLOOR = 0.24
+MATCH_MARGIN = 0.045
+
+# Templates the query is placed in before CLIP encodes it. Their averaged
+# embedding matches frames better than the bare query, since CLIP was
+# trained on captions rather than keywords. The last three describe how
+# frames of real videos often look.
+PROMPT_TEMPLATES = (
+    "a photo of {}.",
+    "a video frame of {}.",
+    "a blurry photo of {}.",
+    "a first-person photo of {}.",
+    "a low resolution photo of {}.",
+)
+
+# Prompt complexity levels, used to break down evaluation results.
 # Most content words a prompt can have and still count as each level
 SIMPLE_MAX_WORDS = 2
 MODERATE_MAX_WORDS = 4
+
+COMPLEXITY_LEVELS = ("simple", "moderate", "complex")
 
 # Words that add no visual detail, so they do not count toward complexity
 STOPWORDS = frozenset({
@@ -40,10 +54,9 @@ STOPWORDS = frozenset({
 # Weight of the YOLO score added to each frame's CLIP score when the query
 # names a COCO object: final = clip + YOLO_WEIGHT * yolo. CLIP scores span
 # about 0.15-0.35, so a small weight nudges frames that contain the object
-# above the threshold without swamping CLIP. Tuned together with
-# COMPLEXITY_THRESHOLDS for the best macro F1 over both evaluation videos;
-# much larger weights let frames past the thresholds on the YOLO bonus alone.
-YOLO_WEIGHT = 0.04
+# into the match margin without swamping CLIP. Tuned together with
+# SCORE_FLOOR and MATCH_MARGIN for the best macro F1 over the three evaluation videos.
+YOLO_WEIGHT = 0.03
 # Lowest YOLO confidence that counts as the object being in a frame
 YOLO_MIN_CONFIDENCE = 0.25
 
@@ -161,9 +174,35 @@ def prompt_complexity(query: str) -> str:
     return "complex"
 
 
-def get_similarity_threshold(query: str) -> float:
-    """Frame similarity threshold for the query, based on its complexity."""
-    return COMPLEXITY_THRESHOLDS[prompt_complexity(query)]
+def encode_query(encoder: "TextEncoder", query: str) -> np.ndarray:
+    """
+    CLIP embedding of the query: the normalized mean of its embeddings in
+    every PROMPT_TEMPLATES template. Returns a 1-D float32 vector.
+    """
+    vectors = []
+    for template in PROMPT_TEMPLATES:
+        vector = np.asarray(encoder.encode_text(template.format(query)), dtype=np.float32)
+        vectors.append(vector.reshape(-1))
+    mean = np.mean(vectors, axis=0)
+    norm = np.linalg.norm(mean)
+    return mean / norm if norm > 0 else mean
+
+
+def match_thresholds(
+    records: list[dict],
+    scores: np.ndarray,
+    floor: float = SCORE_FLOOR,
+    margin: float = MATCH_MARGIN,
+) -> dict[str, float]:
+    """
+    Cutoff of each video: within margin of its best frame score, and never
+    below floor.
+    """
+    best: dict[str, float] = {}
+    for record, score in zip(records, scores):
+        video_id = record["video_id"]
+        best[video_id] = max(best.get(video_id, float("-inf")), float(score))
+    return {video_id: max(floor, top - margin) for video_id, top in best.items()}
 
 
 def query_classes(query: str) -> list[str]:
@@ -212,8 +251,12 @@ def combine_scores(clip_scores: np.ndarray, object_scores: np.ndarray, weight: f
     return clip_scores + weight * object_scores
 
 
-def find_clips(records: list[dict], scores: np.ndarray, threshold: float) -> list[dict]:
-    """Group frames scoring at least threshold into clips."""
+def find_clips(
+    records: list[dict],
+    scores: np.ndarray,
+    threshold: float | dict[str, float],
+) -> list[dict]:
+    """Group frames scoring at least threshold (one value, or one per video) into clips."""
     return group_matching_frames(
         records=records,
         scores=scores,
@@ -231,16 +274,19 @@ def search_query(
     encoder: TextEncoder | None = None,
     threshold: float | None = None,
     yolo_weight: float | None = None,
+    floor: float = SCORE_FLOOR,
+    margin: float = MATCH_MARGIN,
 ) -> list[dict]:
     """
     Encode query with CLIP and return the top matching videos.
 
     Each result holds every matched clip in that video, and videos are
-    ranked by their best clip score. Frames match when their score is at
-    least threshold, which defaults to the one for the query's complexity.
-    When the query names COCO objects, each frame's score is its CLIP
-    similarity plus yolo_weight (default YOLO_WEIGHT; 0 for CLIP only)
-    times its YOLO score.
+    ranked by their best clip score. A frame matches when its score is
+    within margin of the best frame of its video and at least floor; a
+    threshold, if given, replaces that with one fixed cutoff. When the
+    query names COCO objects, each frame's score is its CLIP similarity
+    plus yolo_weight (default YOLO_WEIGHT; 0 for CLIP only) times its
+    YOLO score.
     """
     if not query or not query.strip():
         raise ValueError("Query text must be non-empty.")
@@ -251,13 +297,8 @@ def search_query(
     index_dir = Path(index_dir)
     index, records = load_faiss_index(index_dir)
     encoder = encoder or _default_encoder()
-    #convert query to CLIP embedding
-    text_vector = encoder.encode_text(query.strip())
-    #convert to 2D array if needed
-    if text_vector.ndim == 1:
-        text_vector = text_vector.reshape(1, -1)
-    #convert to numpy array
-    text_vector = np.asarray(text_vector, dtype=np.float32)
+    #convert query to CLIP embedding, averaged over the prompt templates
+    text_vector = encode_query(encoder, query.strip()).reshape(1, -1)
     if text_vector.shape[1] != index.d:
         raise RuntimeError(
             f"Query dim {text_vector.shape[1]} does not match index dim {index.d}"
@@ -291,12 +332,11 @@ def search_query(
     if classes and yolo_weight:
         scores = combine_scores(scores, yolo_scores(classes, len(records)), yolo_weight)
 
-    #stricter threshold for more detailed prompts
-    if threshold is None:
-        threshold = get_similarity_threshold(query)
+    #each video keeps the frames close to its best one
+    cutoff = threshold if threshold is not None else match_thresholds(records, scores, floor, margin)
 
     # Group high-scoring frames into time ranges
-    clips = find_clips(records, scores, threshold)
+    clips = find_clips(records, scores, cutoff)
 
     videos = group_clips_by_video(clips)[:top_k]
     for video in videos:

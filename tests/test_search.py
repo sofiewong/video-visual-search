@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -10,9 +11,11 @@ import pytest
 import src.search as search
 from src.index_builder import EMBEDDING_FILENAME, save_index
 from src.search import (
-    COMPLEXITY_THRESHOLDS,
+    PROMPT_TEMPLATES,
+    SCORE_FLOOR,
     _default_encoder,
-    get_similarity_threshold,
+    encode_query,
+    match_thresholds,
     prompt_complexity,
     format_hits,
     format_timestamp,
@@ -132,7 +135,8 @@ def test_search_query_returns_all_clips_in_video(index_dir: Path) -> None:
         def encode_text(self, query):
             return (unit(0) * 0.8 + unit(1) * 0.6).reshape(1, -1)
 
-    videos = search_query("x", index_dir=index_dir, top_k=1, encoder=BothEncoder())
+    #a fixed threshold low enough for both clips
+    videos = search_query("x", index_dir=index_dir, top_k=1, encoder=BothEncoder(), threshold=0.5)
     assert len(videos) == 1
     assert videos[0]["score"] == pytest.approx(0.8)
     assert [c["start_sec"] for c in videos[0]["clips"]] == [0.0, pytest.approx(19.0)]
@@ -208,28 +212,71 @@ def test_prompt_complexity(query: str, level: str) -> None:
     assert prompt_complexity(query) == level
 
 
-def test_get_similarity_threshold_rises_with_complexity() -> None:
-    simple = get_similarity_threshold("trees")
-    moderate = get_similarity_threshold("red safety helmet")
-    complex_ = get_similarity_threshold("man with a beard wearing an orange polo shirt")
-    assert simple == COMPLEXITY_THRESHOLDS["simple"]
-    assert complex_ == COMPLEXITY_THRESHOLDS["complex"]
-    assert simple < moderate < complex_
+class BothEncoder(FakeEncoder):
+    """Scores the bicycle clip 0.8 and the cat clip 0.6."""
+
+    def encode_text(self, query):
+        return (unit(0) * 0.8 + unit(1) * 0.6).reshape(1, -1)
 
 
-def test_search_query_uses_threshold_for_prompt_complexity(index_dir: Path) -> None:
-    """A score between the simple and complex thresholds matches only the simple prompt."""
-    middle = (COMPLEXITY_THRESHOLDS["simple"] + COMPLEXITY_THRESHOLDS["complex"]) / 2
+def test_search_query_keeps_frames_near_the_best_one(index_dir: Path) -> None:
+    #the cat clip (0.6) is more than MATCH_MARGIN below the best frame (0.8)
+    [video] = search_query("x", index_dir=index_dir, encoder=BothEncoder())
+    assert [c["start_sec"] for c in video["clips"]] == [0.0]
 
-    class MiddleEncoder(FakeEncoder):
+    #a wider margin keeps it
+    [video] = search_query("x", index_dir=index_dir, encoder=BothEncoder(), margin=0.25)
+    assert len(video["clips"]) == 2
+
+
+def test_search_query_floor_drops_weak_videos(index_dir: Path) -> None:
+    class WeakEncoder(FakeEncoder):
         def encode_text(self, query):
-            return (unit(0) * middle + unit(2) * np.sqrt(1 - middle**2)).reshape(1, -1)
+            score = SCORE_FLOOR - 0.01
+            return (unit(0) * score + unit(2) * np.sqrt(1 - score**2)).reshape(1, -1)
 
-    encoder = MiddleEncoder()
-    assert search_query("bicycle", index_dir=index_dir, encoder=encoder)
-    assert not search_query(
-        "a person in a red helmet riding a bicycle", index_dir=index_dir, encoder=encoder
-    )
+    #the best frame is below the floor, so nothing matches
+    assert search_query("bicycle", index_dir=index_dir, encoder=WeakEncoder()) == []
+    assert search_query("bicycle", index_dir=index_dir, encoder=WeakEncoder(), floor=0.1)
+
+
+def test_match_thresholds_are_per_video() -> None:
+    records = [asdict(make_record("a", 0)), asdict(make_record("a", 60)), asdict(make_record("b", 0))]
+    cutoffs = match_thresholds(records, np.array([0.30, 0.20, 0.26]), floor=0.24, margin=0.05)
+    assert cutoffs == {"a": pytest.approx(0.25), "b": pytest.approx(0.24)}
+
+
+def test_search_query_cutoff_is_per_video(tmp_path: Path) -> None:
+    """Each video keeps its own best frames, so a weaker video still returns its clip."""
+    records = [
+        make_record("ride", 0, timestamp=0.0),
+        make_record("ride", 60, timestamp=2.0),
+        make_record("park", 0, timestamp=0.0, video_name="park.mp4"),
+        make_record("park", 60, timestamp=2.0, video_name="park.mp4"),
+    ]
+    out = tmp_path / "index"
+    save_index(out, np.stack([unit(0), unit(0), unit(1), unit(1)]), records)
+    videos = search_query("x", index_dir=out, encoder=BothEncoder())
+    assert [v["video_filename"] for v in videos] == ["ride.mp4", "park.mp4"]
+
+
+def test_encode_query_averages_prompt_templates() -> None:
+    class RecordingEncoder(FakeEncoder):
+        def __init__(self):
+            super().__init__()
+            self.texts = []
+
+        def encode_text(self, query):
+            self.texts.append(query)
+            #half the templates map to e0, the rest to e1
+            return unit(len(self.texts) % 2).reshape(1, -1)
+
+    encoder = RecordingEncoder()
+    vector = encode_query(encoder, "a dog")
+    assert encoder.texts == [template.format("a dog") for template in PROMPT_TEMPLATES]
+    assert np.linalg.norm(vector) == pytest.approx(1.0)
+    assert vector.ndim == 1
+    assert vector[0] > 0 and vector[1] > 0
 
 
 def test_search_query_threshold_override(index_dir: Path) -> None:
@@ -237,6 +284,7 @@ def test_search_query_threshold_override(index_dir: Path) -> None:
         def encode_text(self, query):
             return (unit(0) * 0.1 + unit(2) * np.sqrt(0.99)).reshape(1, -1)
 
+    #0.1 is below the floor; a fixed threshold replaces the floor and margin
     assert not search_query("bicycle", index_dir=index_dir, encoder=WeakEncoder())
     assert search_query("bicycle", index_dir=index_dir, encoder=WeakEncoder(), threshold=0.05)
 

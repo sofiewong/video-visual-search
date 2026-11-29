@@ -5,7 +5,7 @@ from collections import defaultdict
 def group_matching_frames(
     records: list[dict],
     scores,
-    threshold: float = 0.25,
+    threshold: float | dict = 0.25,
     sample_interval_sec: float = 2.0,
     merge_gap_sec: float = 2.0,
     min_frames: int = 2,
@@ -15,7 +15,8 @@ def group_matching_frames(
 
     records: metadata for every frame
     scores: CLIP text-image similarity scores in the same order
-    threshold: minimum similarity score for a frame to match
+    threshold: minimum similarity score for a frame to match, either one
+        value or a dict of one value per video_id
     sample_interval_sec: interval between sampled frames
     merge_gap_sec: maximum gap between ranges that will be merged
     min_frames: minimum number of matching frames in a result
@@ -38,10 +39,11 @@ def group_matching_frames(
         frames.sort(key=lambda item: float(item[0]["timestamp_sec"]))
 
         #find matched frames
+        cutoff = threshold[video_id] if isinstance(threshold, dict) else threshold
         matching = [
             (record, score)
             for record, score in frames
-            if score >= threshold
+            if score >= cutoff
         ]
 
         if not matching:

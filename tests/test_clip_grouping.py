@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
+
 import pytest
 
 from src.clip_grouping import group_matching_frames
+from tests.helpers import make_record
 
 
 def frame(video_id: str, t: float, duration: float = 60.0) -> dict:
@@ -77,3 +80,9 @@ def test_unsorted_input_and_multiple_videos() -> None:
 def test_custom_threshold() -> None:
     records = [frame("a", 0), frame("a", 2)]
     assert group_matching_frames(records, [0.5, 0.5], threshold=0.6) == []
+
+
+def test_threshold_per_video() -> None:
+    records = [asdict(make_record(v, n * 60, timestamp=n * 2.0)) for v in "ab" for n in range(2)]
+    clips = group_matching_frames(records, [0.5, 0.5, 0.3, 0.3], threshold={"a": 0.6, "b": 0.2})
+    assert [clip["video_id"] for clip in clips] == ["b"]
