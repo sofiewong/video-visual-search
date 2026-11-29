@@ -277,12 +277,12 @@ Every combination of prompt and cutoff, each with its own settings tuned jointly
 
 | Prompt | Cutoff | Macro F1 | mAP | Controls returning nothing |
 | --- | --- | --- | --- | --- |
-| query as typed | threshold per complexity level | 0.619 | 0.789 | 14/15 |
-| query as typed | relative (floor + margin) | 0.697 | 0.789 | 3/15 |
-| templates | threshold per complexity level | 0.632 | 0.790 | 14/15 |
-| **templates** | **relative (floor + margin)** — current | **0.709** | **0.802** | 10/15 |
+| query as typed | threshold per complexity level | 0.614 | 0.784 | 14/15 |
+| query as typed | relative (floor + margin) | 0.694 | 0.784 | 3/15 |
+| templates | threshold per complexity level | 0.628 | 0.777 | 14/15 |
+| **templates** | **relative (floor + margin)** — current | **0.706** | **0.796** | 10/15 |
 
-Templates help under either cutoff. The relative cutoff finds more, while the per-complexity thresholds reject more controls because they tune high (0.285–0.290). At the same rejection rate the relative cutoff still wins: with floor 0.28 it rejects 14/15 controls at F1 0.658, against 0.632.
+Templates help under either cutoff. The relative cutoff finds more, while the per-complexity thresholds reject more controls because they tune high (0.270–0.285). At the same rejection rate the relative cutoff still wins: with floor 0.28 it rejects 14/15 controls at F1 0.655, against 0.628.
 
 With the current settings (YOLO weight 0.03, floor 0.24, margin 0.045), per video:
 
@@ -290,10 +290,10 @@ With the current settings (YOLO weight 0.03, floor 0.24, margin 0.045), per vide
 | --- | --- | --- | --- | --- | --- |
 | 0 (heavy equipment) | 0.637 | 0.735 | 0.611 / 0.694 | 5.2 s (1.7 + 2.2 + 1.3) | 50 ms |
 | 1063 (husky) | 0.553 | 0.682 | 0.550 / 0.701 | 5.8 s (1.9 + 2.5 + 1.4) | 44 ms |
-| 609 (food) | 0.880 | 0.940 | 0.865 / 0.906 | 4.4 s (1.5 + 1.8 + 1.1) | 43 ms |
-| **All three** | **0.709** | **0.802** | 0.695 / 0.782 | **15.4 s** for 339 frames | **45 ms** |
+| 609 (food) | 0.873 | 0.927 | 0.858 / 0.894 | 4.4 s (1.5 + 1.8 + 1.1) | 43 ms |
+| **All three** | **0.706** | **0.796** | 0.692 / 0.777 | **15.4 s** for 339 frames | **45 ms** |
 
-Index times were measured on an NVIDIA GeForce RTX 3050 Laptop GPU, with one frame sampled every 2 s. That indexes about 45 times faster than real time. YOLO adds about a quarter of the index time (1.1–1.4 s per video) for its +0.014 F1 and +0.020 mAP. Search time is not included.
+Index times were measured on an NVIDIA GeForce RTX 3050 Laptop GPU, with one frame sampled every 2 s. That indexes about 45 times faster than real time. YOLO adds about a quarter of the index time (1.1–1.4 s per video) for its +0.014 F1 and +0.019 mAP. Search time is not included.
 
 The food video is the easiest. Its segments are short, each shows one food up close, and the narration's topics change cleanly. It is also where YOLO helps most: its food classes appear in few frames each (pizza in 9 of 101, cake in 13) and are detected reliably. "slice of carrot cake on a plate" goes from F1 0.75 with CLIP alone to 1.00, and "potato chips in a glass bowl" from AP 0.64 to 1.00.
 
@@ -325,10 +325,10 @@ No floor separates real queries from controls: the weakest real queries' best fr
 
 | Floor | F1, real queries | Controls returning nothing | Real queries that return nothing |
 | --- | --- | --- | --- |
-| **0.24** (current) | **0.709** | 10/15 | 0 |
-| 0.26 | 0.688 | 13/15 | 4 |
-| 0.28 | 0.658 | 14/15 | 6 |
-| 0.30 | 0.575 | 15/15 | 10 |
+| **0.24** (current) | **0.706** | 10/15 | 0 |
+| 0.26 | 0.685 | 13/15 | 4 |
+| 0.28 | 0.655 | 14/15 | 6 |
+| 0.30 | 0.572 | 15/15 | 10 |
 
 A higher floor is the right choice when a wrong clip is worse than a missed one; the current floor favors finding every query.
 
@@ -338,7 +338,7 @@ The cross-video check (macro F1; settings tuned on the other two videos, scored 
 | --- | --- | --- | --- |
 | 0 | 0.637 | 0.584 | 0.666 |
 | 1063 | 0.553 | 0.460 | 0.556 |
-| 609 | 0.880 | 0.880 | 0.938 |
+| 609 | 0.873 | 0.873 | 0.930 |
 
 Tuning on videos 0 and 1063 lands exactly on the current settings, and they transfer to the food video with no loss. Sample 1063 left out scores 0.460, up from 0.350 when only one other video was available for tuning. The floor and margin are stable across videos; the YOLO weight is the least stable setting (sample 0 alone prefers 0.15). With 42 queries on three videos, treat the tuned values as a reasonable default rather than a general result.
 
