@@ -11,43 +11,90 @@ from typing import Any
 DB_PATH = Path("data/processed/metadata.db")
 
 
+# Databases whose tables were created or checked in this process
+_SCHEMA_READY: set[Path] = set()
+
+
 def get_connection() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    #add any missing tables, e.g. the YOLO tables to a database made before them
+    path = Path(DB_PATH).resolve()
+    if path not in _SCHEMA_READY:
+        _create_schema(conn)
+        conn.commit()
+        _SCHEMA_READY.add(path)
     return conn
 
 
 def initialize_database() -> None:
-    """Create the frames table if it does not exist."""
+    """Create the tables that do not exist yet."""
     with get_connection() as conn:
-        #table for frame metadata
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS frames (
-                faiss_id INTEGER PRIMARY KEY,
-                frame_id TEXT NOT NULL,
-                video_id TEXT NOT NULL,
-                frame_path TEXT NOT NULL,
-                timestamp_sec REAL NOT NULL,
-                frame_number INTEGER NOT NULL,
-                metadata_json TEXT NOT NULL
-            )
-        """)
+        _create_schema(conn)
 
-        #table to lookup if videos has been indexed or not
-        conn.execute("""
-        CREATE TABLE IF NOT EXISTS indexed_videos (
-            video_id TEXT PRIMARY KEY,
-            indexed_at TEXT NOT NULL,
-            frame_count INTEGER NOT NULL
+
+def _create_schema(conn: sqlite3.Connection) -> None:
+    """Create every table and index that does not exist yet."""
+    #table for frame metadata
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS frames (
+            faiss_id INTEGER PRIMARY KEY,
+            frame_id TEXT NOT NULL,
+            video_id TEXT NOT NULL,
+            frame_path TEXT NOT NULL,
+            timestamp_sec REAL NOT NULL,
+            frame_number INTEGER NOT NULL,
+            metadata_json TEXT NOT NULL
         )
     """)
 
-        #index for timestamp
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_video_timestamp
-            ON frames (video_id, timestamp_sec)
-        """)
+    #table to lookup if videos has been indexed or not
+    conn.execute("""
+    CREATE TABLE IF NOT EXISTS indexed_videos (
+        video_id TEXT PRIMARY KEY,
+        indexed_at TEXT NOT NULL,
+        frame_count INTEGER NOT NULL
+    )
+    """)
+
+    #index for timestamp
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_video_timestamp
+        ON frames (video_id, timestamp_sec)
+    """)
+
+    #YOLO objects of each frame, keyed by frame_id since faiss_id is
+    #renumbered when videos are deleted
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS detections (
+            frame_id TEXT NOT NULL,
+            video_id TEXT NOT NULL,
+            class_name TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            x1 REAL NOT NULL,
+            y1 REAL NOT NULL,
+            x2 REAL NOT NULL,
+            y2 REAL NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_detections_class
+        ON detections (class_name, confidence)
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_detections_frame
+        ON detections (frame_id)
+    """)
+
+    #videos whose frames have been run through YOLO, and with which model
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS detected_videos (
+            video_id TEXT PRIMARY KEY,
+            model_name TEXT NOT NULL,
+            detected_at TEXT NOT NULL
+        )
+    """)
 
 
 def record_to_dict(record: Any) -> dict:
@@ -153,6 +200,9 @@ def replace_video_metadata(video_id: str, records: list[Any]) -> None:
             "DELETE FROM frames WHERE video_id = ?",
             (video_id,),
         )
+        #re-extracted frames need detecting again
+        conn.execute("DELETE FROM detections WHERE video_id = ?", (video_id,))
+        conn.execute("DELETE FROM detected_videos WHERE video_id = ?", (video_id,))
 
         conn.executemany(
             """
@@ -233,6 +283,11 @@ def delete_videos(video_ids: set[str]) -> list[str]:
             f"DELETE FROM indexed_videos WHERE video_id IN ({placeholders})",
             params,
         )
+        conn.execute(f"DELETE FROM detections WHERE video_id IN ({placeholders})", params)
+        conn.execute(
+            f"DELETE FROM detected_videos WHERE video_id IN ({placeholders})",
+            params,
+        )
 
         #shift remaining IDs down in ascending order so no ID collides
         old_ids = [
@@ -283,3 +338,102 @@ def mark_video_indexed(video_id: str, frame_count: int) -> None:
             datetime.now(timezone.utc).isoformat(),
             frame_count,
         ))
+
+def save_detections(
+    records: list[Any],
+    detections: list[list[Any]],
+    model_name: str,
+) -> None:
+    """
+    Save the YOLO detections of each frame and mark their videos as detected.
+    Earlier detections of these videos are replaced, so a retry adds no duplicates.
+    records: metadata of each frame
+    detections: the Detection list of each frame, in the same order
+    model_name: YOLO weights the detections came from
+    """
+    if len(records) != len(detections):
+        raise ValueError(
+            f"Detection lists {len(detections)} != frame records {len(records)}"
+        )
+
+    rows = []
+    video_ids = set()
+    for record, frame_detections in zip(records, detections):
+        data = record_to_dict(record)
+        video_ids.add(data["video_id"])
+        for det in frame_detections:
+            rows.append((
+                data["frame_id"],
+                data["video_id"],
+                det.class_name,
+                float(det.confidence),
+                float(det.x1),
+                float(det.y1),
+                float(det.x2),
+                float(det.y2),
+            ))
+
+    detected_at = datetime.now(timezone.utc).isoformat()
+    with get_connection() as conn:
+        conn.executemany(
+            "DELETE FROM detections WHERE video_id = ?",
+            [(video_id,) for video_id in video_ids],
+        )
+        conn.executemany("""
+            INSERT INTO detections (
+                frame_id, video_id, class_name, confidence, x1, y1, x2, y2
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, rows)
+        conn.executemany("""
+            INSERT OR REPLACE INTO detected_videos (video_id, model_name, detected_at)
+            VALUES (?, ?, ?)
+        """, [(video_id, model_name, detected_at) for video_id in video_ids])
+
+
+def get_undetected_videos(model_name: str) -> list[str]:
+    """Return indexed videos not yet run through YOLO with this model."""
+    with get_connection() as conn:
+        rows = conn.execute("""
+            SELECT v.video_id
+            FROM indexed_videos AS v
+            LEFT JOIN detected_videos AS d
+                ON v.video_id = d.video_id
+            WHERE d.video_id IS NULL OR d.model_name != ?
+            ORDER BY v.video_id
+        """, (model_name,)).fetchall()
+    return [row["video_id"] for row in rows]
+
+
+def get_video_frame_records(video_id: str) -> list[dict]:
+    """Return the frame metadata of one video in FAISS vector order."""
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT metadata_json FROM frames WHERE video_id = ? ORDER BY faiss_id",
+            (video_id,),
+        ).fetchall()
+    return [json.loads(row["metadata_json"]) for row in rows]
+
+
+def get_class_confidences(
+    class_names: list[str],
+    min_confidence: float = 0.0,
+) -> list[tuple[int, str, float]]:
+    """
+    Return (faiss_id, class_name, highest confidence) for every frame that
+    has at least one of these classes at or above min_confidence.
+    """
+    if not class_names:
+        return []
+    placeholders = ", ".join("?" for _ in class_names)
+    with get_connection() as conn:
+        rows = conn.execute(f"""
+            SELECT f.faiss_id, d.class_name, MAX(d.confidence) AS confidence
+            FROM detections AS d
+            JOIN frames AS f ON f.frame_id = d.frame_id
+            WHERE d.class_name IN ({placeholders}) AND d.confidence >= ?
+            GROUP BY f.faiss_id, d.class_name
+        """, (*class_names, float(min_confidence))).fetchall()
+    return [
+        (int(row["faiss_id"]), row["class_name"], float(row["confidence"]))
+        for row in rows
+    ]

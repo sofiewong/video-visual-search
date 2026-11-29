@@ -12,17 +12,18 @@ import faiss
 import numpy as np
 
 from src.index_builder import INDEX_FILENAME
-from src.database import get_all_frame_metadata
+from src.database import get_all_frame_metadata, get_class_confidences
 
 # Minimum CLIP similarity for a frame to match a query, chosen by prompt
 # complexity. Longer, more specific prompts score higher against the frames
 # they describe, so they need a stricter cutoff; one or two word prompts
-# score lower and need a looser one. Values are the best-F1 thresholds per
-# complexity level from `python -m src.evaluate` (run it to retune).
+# score lower and need a looser one. Values were tuned together with
+# YOLO_WEIGHT for the best macro F1 over the queries of both evaluation
+# videos (`python -m src.evaluate --skip 0 1063`; run it to retune).
 COMPLEXITY_THRESHOLDS = {
     "simple": 0.22,    # 1-2 content words, e.g. "trees", "construction site"
-    "moderate": 0.25,  # 3-4 content words, e.g. "man in a black jacket"
-    "complex": 0.28,   # 5+ content words, e.g. "dump truck driving through a construction site"
+    "moderate": 0.26,  # 3-4 content words, e.g. "man in a black jacket"
+    "complex": 0.305,  # 5+ content words, e.g. "dump truck driving through a construction site"
 }
 # Most content words a prompt can have and still count as each level
 SIMPLE_MAX_WORDS = 2
@@ -34,6 +35,80 @@ STOPWORDS = frozenset({
     "from", "by", "through", "into", "onto", "over", "under", "near", "is", "are",
     "was", "were", "be", "being", "its", "it", "this", "that", "some", "while",
 })
+
+
+# Weight of the YOLO score added to each frame's CLIP score when the query
+# names a COCO object: final = clip + YOLO_WEIGHT * yolo. CLIP scores span
+# about 0.15-0.35, so a small weight nudges frames that contain the object
+# above the threshold without swamping CLIP. Tuned together with
+# COMPLEXITY_THRESHOLDS for the best macro F1 over both evaluation videos;
+# much larger weights let frames past the thresholds on the YOLO bonus alone.
+YOLO_WEIGHT = 0.04
+# Lowest YOLO confidence that counts as the object being in a frame
+YOLO_MIN_CONFIDENCE = 0.25
+
+# Query words that name each COCO class YOLO detects. Classes not listed are
+# matched by their own name and its plural. "orange" only matches as
+# "oranges", since in a query it is far more often a color.
+CLASS_SYNONYMS: dict[str, set[str]] = {
+    "person": {
+        "person", "persons", "people", "man", "men", "woman", "women", "boy", "boys",
+        "girl", "girls", "child", "children", "kid", "kids", "worker", "workers",
+        "pedestrian", "pedestrians", "guy", "guys", "lady", "ladies", "player",
+        "players", "student", "students", "someone",
+    },
+    "bicycle": {"bicycle", "bicycles", "bike", "bikes", "cyclist", "cyclists"},
+    "car": {"car", "cars", "sedan", "taxi"},
+    "motorcycle": {"motorcycle", "motorcycles", "motorbike", "motorbikes", "scooter"},
+    "airplane": {"airplane", "airplanes", "plane", "planes", "aircraft", "jet"},
+    "bus": {"bus", "buses"},
+    "train": {"train", "trains"},
+    "truck": {"truck", "trucks", "lorry", "pickup"},
+    "boat": {"boat", "boats", "ship", "ships"},
+    "orange": {"oranges"},
+    "couch": {"couch", "couches", "sofa", "sofas"},
+    "tv": {"tv", "television", "monitor"},
+    "laptop": {"laptop", "laptops"},
+    "knife": {"knife", "knives"},
+    "wine glass": {"wine glass", "wine glasses", "wineglass"},
+    "cell phone": {"phone", "phones", "smartphone", "cellphone"},
+    "dining table": {"table", "tables"},
+    "potted plant": {"plant", "plants"},
+    "sports ball": {"ball", "balls"},
+}
+COCO_CLASSES = (
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck",
+    "boat", "traffic light", "fire hydrant", "stop sign", "parking meter", "bench",
+    "bird", "cat", "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra",
+    "giraffe", "backpack", "umbrella", "handbag", "tie", "suitcase", "frisbee",
+    "skis", "snowboard", "sports ball", "kite", "baseball bat", "baseball glove",
+    "skateboard", "surfboard", "tennis racket", "bottle", "wine glass", "cup",
+    "fork", "knife", "spoon", "bowl", "banana", "apple", "sandwich", "orange",
+    "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair", "couch",
+    "potted plant", "bed", "dining table", "toilet", "tv", "laptop", "mouse",
+    "remote", "keyboard", "cell phone", "microwave", "oven", "toaster", "sink",
+    "refrigerator", "book", "clock", "vase", "scissors", "teddy bear",
+    "hair drier", "toothbrush",
+)
+
+
+def _phrase_to_class() -> dict[str, str]:
+    """Map each query word or phrase to the COCO class it names."""
+    mapping: dict[str, str] = {}
+    for name in COCO_CLASSES:
+        if name in CLASS_SYNONYMS:
+            continue
+        mapping[name] = name
+        #names such as "skis" and "scissors" are already plural
+        if not name.endswith("s"):
+            mapping[name + ("es" if name.endswith(("sh", "ch")) else "s")] = name
+    for name, words in CLASS_SYNONYMS.items():
+        for word in words:
+            mapping[word] = name
+    return mapping
+
+
+PHRASE_TO_CLASS = _phrase_to_class()
 
 
 class TextEncoder(Protocol):
@@ -91,6 +166,52 @@ def get_similarity_threshold(query: str) -> float:
     return COMPLEXITY_THRESHOLDS[prompt_complexity(query)]
 
 
+def query_classes(query: str) -> list[str]:
+    """
+    COCO classes named in the query, in order of appearance. Two-word
+    phrases such as "stop sign" are matched before single words.
+    """
+    words = re.findall(r"[a-z0-9']+", query.lower())
+    classes: list[str] = []
+    i = 0
+    while i < len(words):
+        pair = " ".join(words[i:i + 2])
+        if i + 1 < len(words) and pair in PHRASE_TO_CLASS:
+            name, i = PHRASE_TO_CLASS[pair], i + 2
+        elif words[i] in PHRASE_TO_CLASS:
+            name, i = PHRASE_TO_CLASS[words[i]], i + 1
+        else:
+            i += 1
+            continue
+        if name not in classes:
+            classes.append(name)
+    return classes
+
+
+def yolo_scores(
+    classes: list[str],
+    num_frames: int,
+    min_confidence: float = YOLO_MIN_CONFIDENCE,
+) -> np.ndarray:
+    """
+    Per-frame YOLO score in FAISS vector order: the mean over the classes of
+    the highest confidence of that class in the frame (0 when absent), so
+    frames with every named object score highest.
+    """
+    scores = np.zeros(num_frames, dtype=np.float32)
+    if not classes:
+        return scores
+    for faiss_id, _, confidence in get_class_confidences(classes, min_confidence):
+        if faiss_id < num_frames:
+            scores[faiss_id] += confidence
+    return scores / len(classes)
+
+
+def combine_scores(clip_scores: np.ndarray, object_scores: np.ndarray, weight: float) -> np.ndarray:
+    """Add the weighted YOLO score to each frame's CLIP score."""
+    return clip_scores + weight * object_scores
+
+
 def find_clips(records: list[dict], scores: np.ndarray, threshold: float) -> list[dict]:
     """Group frames scoring at least threshold into clips."""
     return group_matching_frames(
@@ -109,13 +230,17 @@ def search_query(
     top_k: int = 5,
     encoder: TextEncoder | None = None,
     threshold: float | None = None,
+    yolo_weight: float | None = None,
 ) -> list[dict]:
     """
     Encode query with CLIP and return the top matching videos.
 
     Each result holds every matched clip in that video, and videos are
-    ranked by their best clip score. Frames match when their similarity is
-    at least threshold, which defaults to the one for the query's complexity.
+    ranked by their best clip score. Frames match when their score is at
+    least threshold, which defaults to the one for the query's complexity.
+    When the query names COCO objects, each frame's score is its CLIP
+    similarity plus yolo_weight (default YOLO_WEIGHT; 0 for CLIP only)
+    times its YOLO score.
     """
     if not query or not query.strip():
         raise ValueError("Query text must be non-empty.")
@@ -159,6 +284,13 @@ def search_query(
     # Compute cosine similarity against every frame (inner product since embeddings are L2 normalized)
     scores = embeddings @ text_vector[0]
 
+    #boost frames where YOLO found the objects the query names
+    if yolo_weight is None:
+        yolo_weight = YOLO_WEIGHT
+    classes = query_classes(query)
+    if classes and yolo_weight:
+        scores = combine_scores(scores, yolo_scores(classes, len(records)), yolo_weight)
+
     #stricter threshold for more detailed prompts
     if threshold is None:
         threshold = get_similarity_threshold(query)
@@ -166,7 +298,10 @@ def search_query(
     # Group high-scoring frames into time ranges
     clips = find_clips(records, scores, threshold)
 
-    return group_clips_by_video(clips)[:top_k]
+    videos = group_clips_by_video(clips)[:top_k]
+    for video in videos:
+        video["objects"] = classes if yolo_weight else []
+    return videos
 
 
 def group_clips_by_video(clips: list[dict]) -> list[dict]:
@@ -204,6 +339,8 @@ def format_hits(query: str, hits: list[dict]) -> str:
 
         if video.get("video_path"):
             lines.append(f"   Video: {video['video_path']}")
+        if video.get("objects"):
+            lines.append(f"   YOLO objects: {', '.join(video['objects'])}")
 
         for clip in clips:
             start = clip["start_sec"]

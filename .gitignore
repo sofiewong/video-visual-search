@@ -15,6 +15,9 @@ data/processed/frames/*
 # generated SQLite metadata, plus its journal/WAL files
 data/processed/metadata.db*
 data/index/
+# downloaded YOLO weights
+data/models/
+*.pt
 
 data/eval/
 

@@ -1,10 +1,14 @@
 """
-Evaluate search precision and recall on a FineVideo sample.
+Evaluate search precision and recall on FineVideo samples.
 
-Downloads one video from FineVideo, stores its annotations in SQLite, and
+Downloads each video from FineVideo, stores its annotations in SQLite, and
 writes a queries file next to it, prefilled with the video's prop
 annotations and blank slots for the rest. Edit or fill in each query's text
 and the time ranges where it appears; those ranges are the ground truth.
+
+Several samples are evaluated together: thresholds and the YOLO weight are
+tuned on the queries of all videos, and a cross-video check tunes on all
+but one video and scores the one left out.
 
 Everything is written to data/eval/, so the main index and metadata.db are
 never touched.
@@ -26,18 +30,29 @@ from pathlib import Path
 import numpy as np
 
 import src.database as database
-from src.index_builder import EMBEDDING_FILENAME, build_index, load_unindexed_records
+from src.index_builder import (
+    EMBEDDING_FILENAME,
+    build_index,
+    detect_indexed_videos,
+    load_unindexed_records,
+)
+from src.object_detector import DEFAULT_MODEL
 from src.search import (
     COMPLEXITY_THRESHOLDS,
+    YOLO_WEIGHT,
+    combine_scores,
     find_clips,
     get_similarity_threshold,
     load_faiss_index,
     prompt_complexity,
+    query_classes,
     search_query,
+    yolo_scores,
 )
 from src.video_processor import make_video_id, process_video
 
 EVAL_DIR = Path("data/eval")
+FINEVIDEO_REPO = "HuggingFaceFV/finevideo"
 SAMPLE_INTERVAL_SEC = 2.0
 # Single threshold search used for every prompt before thresholds depended
 # on complexity, reported as the baseline the dynamic thresholds must beat
@@ -46,6 +61,8 @@ FIXED_THRESHOLD = 0.25
 SWEEP_THRESHOLDS = np.round(np.arange(0.15, 0.36, 0.005), 3)
 # Prompt complexity levels, simplest first
 LEVELS = list(COMPLEXITY_THRESHOLDS)
+# YOLO weights tried when tuning how much detections add to CLIP scores
+SWEEP_YOLO_WEIGHTS = np.round(np.arange(0.0, 0.151, 0.01), 3)
 # Number of blank queries written for each downloaded video
 NUM_QUERY_SLOTS = 15
 
@@ -113,25 +130,48 @@ def load_finevideo_metadata() -> list[tuple[str, Path, dict]]:
 
 
 def download_sample(video_dir: Path, skip: int) -> tuple[Path, dict]:
-    """Stream one FineVideo sample and save its mp4. Returns the path and metadata."""
-    from datasets import load_dataset
+    """
+    Download one FineVideo sample and save its mp4. Returns the path and metadata.
+    Only the Parquet row group holding the sample is downloaded: the shards
+    are found from their footers, so earlier videos are never fetched.
+    """
+    import json as json_module
+
+    import pyarrow.parquet as pq
+    from huggingface_hub import HfFileSystem
 
     print("Connecting to FineVideo...", flush=True)
-    dataset = load_dataset("HuggingFaceFV/finevideo", split="train", streaming=True)
-    print(f"Fetching sample {skip}...", flush=True)
-    sample = next(iter(dataset.skip(skip)))
+    fs = HfFileSystem()
+    shards = sorted(fs.glob(f"datasets/{FINEVIDEO_REPO}/data/train-*.parquet"))
+    print(f"Finding sample {skip}...", flush=True)
+    start = 0
+    for shard in shards:
+        parquet = pq.ParquetFile(fs.open(shard))
+        for group in range(parquet.metadata.num_row_groups):
+            rows = parquet.metadata.row_group(group).num_rows
+            if skip < start + rows:
+                print(f"Fetching sample {skip} from {shard.split('/')[-1]}...", flush=True)
+                table = parquet.read_row_group(group, columns=["mp4", "json"])
+                sample = table.slice(skip - start, 1).to_pylist()[0]
+                metadata = sample["json"]
+                if isinstance(metadata, str):
+                    metadata = json_module.loads(metadata)
 
-    video_dir.mkdir(parents=True, exist_ok=True)
-    video_path = (video_dir / f"finevideo_{skip:05d}.mp4").resolve()
-    video_path.write_bytes(sample["mp4"])
-    print(f"Saved video to {video_path}")
-    return video_path, sample["json"]
+                video_dir.mkdir(parents=True, exist_ok=True)
+                video_path = (video_dir / f"finevideo_{skip:05d}.mp4").resolve()
+                video_path.write_bytes(sample["mp4"])
+                print(f"Saved video to {video_path}")
+                return video_path, metadata
+            start += rows
+    raise ValueError(f"FineVideo has only {start} samples; --skip {skip} is out of range.")
 
 
-def prepare_video(eval_dir: Path, skip: int, queries_path: Path) -> tuple[str, dict]:
+def prepare_video(eval_dir: Path, skip: int, queries_path: Path,
+                  yolo_model: str = DEFAULT_MODEL) -> tuple[str, dict]:
     """
     Download, extract, and index the sample unless it is already indexed.
     A blank queries file is written after the download if none exists yet.
+    An indexed sample without detections from yolo_model is detected again.
     """
     video_path = (eval_dir / "videos" / f"finevideo_{skip:05d}.mp4").resolve()
     video_id = make_video_id(video_path)
@@ -139,6 +179,7 @@ def prepare_video(eval_dir: Path, skip: int, queries_path: Path) -> tuple[str, d
     stored = {vid: meta for vid, _, meta in load_finevideo_metadata()}
     if video_id in stored and database.is_video_indexed(video_id) and video_path.is_file():
         print(f"Using indexed sample: {video_path.name}")
+        detect_indexed_videos(model_name=yolo_model)
         return video_id, stored[video_id]
 
     video_path, metadata = download_sample(eval_dir / "videos", skip)
@@ -156,6 +197,7 @@ def prepare_video(eval_dir: Path, skip: int, queries_path: Path) -> tuple[str, d
             records=load_unindexed_records(),
             index_dir=eval_dir / "index",
             frames_dir=frames_dir,
+            yolo_model=yolo_model,
         )
     return video_id, metadata
 
@@ -274,121 +316,141 @@ def temporal_iou(predicted, expected) -> float:
     return intersection / union if union > 0 else 0.0
 
 
-def evaluate(eval_dir: Path, video_id: str, metadata: dict, queries: list[dict], encoder) -> dict:
+def evaluate(eval_dir: Path, videos: list[dict], encoder,
+             yolo_weight: float = YOLO_WEIGHT) -> dict:
     """
-    Run every query through search_query and score the returned clips
-    against the annotated time ranges, one sampled frame at a time.
+    Run every query of every video through search_query and score the
+    returned clips against the annotated time ranges, one sampled frame at a
+    time. Each query is also scored with CLIP alone, to measure what YOLO adds.
+
+    videos: one dict per sample with "sample", "video_id", "metadata", and "queries"
+    Threshold and YOLO weight sweeps pool the queries of all videos, and the
+    cross-video check tunes on all but one video and scores the one left out.
     """
     index_dir = eval_dir / "index"
     _, records = load_faiss_index(index_dir)
     embeddings = np.load(index_dir / EMBEDDING_FILENAME)
 
-    #only score frames of the evaluated video
-    rows = [i for i, record in enumerate(records) if record["video_id"] == video_id]
-    timestamps = np.array([float(records[i]["timestamp_sec"]) for i in rows])
-    video_embeddings = embeddings[rows]
-
-    if not queries:
-        raise RuntimeError("No queries to evaluate.")
-
-    video_records = [records[i] for i in rows]
-
-    results = []
-    #(complexity, frame scores, relevant mask) of each scored query
-    scored = []
-    for query in queries:
-        relevant = np.array([in_ranges(t, query["ranges"]) for t in timestamps])
-        if not relevant.any():
-            print(f'Skipped "{query["query"]}": its ranges contain no sampled frame '
-                  f"(frames are {SAMPLE_INTERVAL_SEC:g}s apart)")
-            continue
-
-        #frames inside the clips returned by the search pipeline
-        hits = search_query(query["query"], index_dir=index_dir, top_k=100, encoder=encoder)
-        clips = [clip for video in hits if video["video_id"] == video_id for clip in video["clips"]]
-        predicted = np.array([
-            any(clip["start_sec"] <= t <= clip["end_sec"] for clip in clips)
-            for t in timestamps
-        ])
-        precision, recall, f1 = precision_recall(predicted, relevant)
-
-        #raw frame scores for the threshold sweep
-        text_vector = np.asarray(encoder.encode_text(query["query"]), dtype=np.float32).reshape(-1)
-        scores = video_embeddings @ text_vector
-        complexity = prompt_complexity(query["query"])
-        scored.append((complexity, scores, relevant))
-
-        #which frames were hits, false alarms, and misses
-        outcomes = {"tp": predicted & relevant, "fp": predicted & ~relevant, "fn": ~predicted & relevant}
-        frames = {
-            outcome: [
-                {
-                    "timestamp_sec": float(timestamps[j]),
-                    "frame_number": int(records[rows[j]]["frame_number"]),
-                    "score": float(scores[j]),
-                }
-                for j in np.flatnonzero(mask)
-            ]
-            for outcome, mask in outcomes.items()
-        }
-
-        results.append({
-            **query,
-            "complexity": complexity,
-            "threshold": get_similarity_threshold(query["query"]),
-            "precision": precision,
-            "recall": recall,
-            "f1": f1,
-            "ap": average_precision(scores, relevant),
-            "iou": temporal_iou(
-                [(clip["start_sec"], clip["end_sec"]) for clip in clips], query["ranges"]
-            ),
-            "relevant_frames": int(relevant.sum()),
-            "predicted_frames": int(predicted.sum()),
-            "clips": [(clip["start_sec"], clip["end_sec"]) for clip in clips],
-            "max_score": float(scores.max()),
-            "frames": frames,
+    results: list[dict] = []
+    #per query: its frames and scores, for the sweeps
+    cases: list[dict] = []
+    video_info = []
+    for video in videos:
+        video_id = video["video_id"]
+        #only score frames of this video
+        rows = [i for i, record in enumerate(records) if record["video_id"] == video_id]
+        if not rows:
+            raise RuntimeError(f"Sample {video['sample']} has no indexed frames.")
+        timestamps = np.array([float(records[i]["timestamp_sec"]) for i in rows])
+        video_records = [records[i] for i in rows]
+        video_embeddings = embeddings[rows]
+        metadata = video["metadata"]
+        video_info.append({
+            "sample": video["sample"],
+            "video_id": video_id,
+            "video_path": records[rows[0]]["video_path"],
+            "title": metadata.get("youtube_title") or metadata["content_metadata"].get("title"),
+            "duration_sec": metadata.get("duration_seconds"),
+            "num_frames": len(rows),
         })
+
+        for query in video["queries"]:
+            relevant = np.array([in_ranges(t, query["ranges"]) for t in timestamps])
+            if not relevant.any():
+                print(f'Skipped "{query["query"]}": its ranges contain no sampled frame '
+                      f"(frames are {SAMPLE_INTERVAL_SEC:g}s apart)")
+                continue
+
+            #frames inside the clips returned by the search pipeline
+            hits = search_query(query["query"], index_dir=index_dir, top_k=100, encoder=encoder,
+                                yolo_weight=yolo_weight)
+            clips = [clip for hit in hits if hit["video_id"] == video_id for clip in hit["clips"]]
+            predicted = np.array([
+                any(clip["start_sec"] <= t <= clip["end_sec"] for clip in clips)
+                for t in timestamps
+            ])
+            precision, recall, f1 = precision_recall(predicted, relevant)
+
+            #frame scores as search computes them, for the sweeps
+            text_vector = np.asarray(encoder.encode_text(query["query"]), dtype=np.float32).reshape(-1)
+            clip_scores = video_embeddings @ text_vector
+            classes = query_classes(query["query"])
+            object_scores = yolo_scores(classes, len(records))[rows]
+            scores = combine_scores(clip_scores, object_scores, yolo_weight)
+            complexity = prompt_complexity(query["query"])
+            threshold = get_similarity_threshold(query["query"])
+            cases.append({
+                "sample": video["sample"],
+                "complexity": complexity,
+                "clip": clip_scores,
+                "objects": object_scores,
+                "relevant": relevant,
+                "records": video_records,
+                "timestamps": timestamps,
+            })
+
+            #the same query searched with CLIP alone
+            clip_predicted = clip_frames(video_records, timestamps, clip_scores, threshold)
+            clip_precision, clip_recall, clip_f1 = precision_recall(clip_predicted, relevant)
+
+            #which frames were hits, false alarms, and misses
+            outcomes = {"tp": predicted & relevant, "fp": predicted & ~relevant, "fn": ~predicted & relevant}
+            frames = {
+                outcome: [
+                    {
+                        "timestamp_sec": float(timestamps[j]),
+                        "frame_number": int(video_records[j]["frame_number"]),
+                        "score": float(scores[j]),
+                    }
+                    for j in np.flatnonzero(mask)
+                ]
+                for outcome, mask in outcomes.items()
+            }
+
+            results.append({
+                **query,
+                "sample": video["sample"],
+                "video_id": video_id,
+                "video_path": video_records[0]["video_path"],
+                "complexity": complexity,
+                "threshold": threshold,
+                "objects": classes,
+                "precision": precision,
+                "recall": recall,
+                "f1": f1,
+                "ap": average_precision(scores, relevant),
+                "clip_precision": clip_precision,
+                "clip_recall": clip_recall,
+                "clip_f1": clip_f1,
+                "clip_ap": average_precision(clip_scores, relevant),
+                "frames_with_objects": int(np.count_nonzero(object_scores)),
+                "iou": temporal_iou(
+                    [(clip["start_sec"], clip["end_sec"]) for clip in clips], query["ranges"]
+                ),
+                "relevant_frames": int(relevant.sum()),
+                "num_frames": len(rows),
+                "predicted_frames": int(predicted.sum()),
+                "clips": [(clip["start_sec"], clip["end_sec"]) for clip in clips],
+                "max_score": float(scores.max()),
+                "frames": frames,
+            })
 
     if not results:
         raise RuntimeError("No query covers any sampled frame.")
 
+    sweep = MaskCache(cases)
+    everything = list(range(len(cases)))
+    for info in video_info:
+        idxs = [i for i in everything if cases[i]["sample"] == info["sample"]]
+        info["summary"] = summarize([results[i] for i in idxs], sweep, idxs, yolo_weight)
+
     #micro-averaged precision/recall of each complexity level over a sweep of thresholds
     curves = {}
     for level in LEVELS:
-        level_queries = [(s, r) for c, s, r in scored if c == level]
-        if level_queries:
-            curves[level] = threshold_curve(video_records, timestamps, level_queries)
+        level_idxs = [i for i in everything if cases[i]["complexity"] == level]
+        if level_idxs:
+            curves[level] = sweep.level_curve(level_idxs, yolo_weight)
 
-    #search with one fixed threshold vs. the per-complexity thresholds
-    fixed = [
-        precision_recall(clip_frames(video_records, timestamps, s, FIXED_THRESHOLD), r)
-        for _, s, r in scored
-    ]
-    relevant = np.concatenate([r for _, _, r in scored])
-    #random baseline: precision of predicting every frame
-    baseline = float(relevant.mean())
-
-    summary = {
-        "video_id": video_id,
-        "video_path": records[rows[0]]["video_path"],
-        "title": metadata.get("youtube_title") or metadata["content_metadata"].get("title"),
-        "duration_sec": metadata.get("duration_seconds"),
-        "num_frames": len(rows),
-        "num_queries": len(results),
-        "macro_precision": float(np.mean([r["precision"] for r in results])),
-        "macro_recall": float(np.mean([r["recall"] for r in results])),
-        "macro_f1": float(np.mean([r["f1"] for r in results])),
-        "fixed_threshold": FIXED_THRESHOLD,
-        "fixed_macro_precision": float(np.mean([f[0] for f in fixed])),
-        "fixed_macro_recall": float(np.mean([f[1] for f in fixed])),
-        "fixed_macro_f1": float(np.mean([f[2] for f in fixed])),
-        "map": float(np.mean([r["ap"] for r in results])),
-        "mean_iou": float(np.mean([r["iou"] for r in results])),
-        "baseline_precision": baseline,
-        #a random ranking scores an AP of about the share of relevant frames
-        "baseline_map": float(np.mean([r["relevant_frames"] / len(rows) for r in results])),
-    }
     levels = {}
     for level, curve in curves.items():
         threshold = COMPLEXITY_THRESHOLDS[level]
@@ -399,7 +461,222 @@ def evaluate(eval_dir: Path, video_id: str, metadata: dict, queries: list[dict],
             "fixed": point_at(curve, FIXED_THRESHOLD),
             "best": best_point(curve),
         }
-    return {"summary": summary, "queries": results, "curves": curves, "levels": levels}
+
+    joint = joint_tuning(sweep, everything)
+    return {
+        "videos": video_info,
+        "summary": summarize(results, sweep, everything, yolo_weight),
+        "queries": results,
+        "curves": curves,
+        "levels": levels,
+        "yolo_sweep": yolo_weight_curve(sweep, everything),
+        "joint": joint,
+        "cross_video": cross_video_check(sweep, cases, yolo_weight),
+    }
+
+
+def summarize(results: list[dict], sweep: "MaskCache", idxs: list[int],
+              yolo_weight: float) -> dict:
+    """Macro scores of these queries, searched with and without YOLO."""
+    fixed = [
+        precision_recall(sweep.mask(i, yolo_weight, FIXED_THRESHOLD), sweep.cases[i]["relevant"])
+        for i in idxs
+    ]
+    relevant = np.concatenate([sweep.cases[i]["relevant"] for i in idxs])
+    with_objects = [r for r in results if r["objects"]]
+
+    def mean(key: str, rows=results) -> float:
+        return float(np.mean([r[key] for r in rows]))
+
+    summary = {
+        "num_queries": len(results),
+        "macro_precision": mean("precision"),
+        "macro_recall": mean("recall"),
+        "macro_f1": mean("f1"),
+        "fixed_threshold": FIXED_THRESHOLD,
+        "fixed_macro_precision": float(np.mean([f[0] for f in fixed])),
+        "fixed_macro_recall": float(np.mean([f[1] for f in fixed])),
+        "fixed_macro_f1": float(np.mean([f[2] for f in fixed])),
+        "map": mean("ap"),
+        "mean_iou": mean("iou"),
+        #random baseline: precision of predicting every frame
+        "baseline_precision": float(relevant.mean()),
+        #a random ranking scores an AP of about the share of relevant frames
+        "baseline_map": float(np.mean([r["relevant_frames"] / r["num_frames"] for r in results])),
+        #CLIP-only scores, and the same split by whether YOLO applies to the query
+        "yolo_weight": yolo_weight,
+        "clip_macro_precision": mean("clip_precision"),
+        "clip_macro_recall": mean("clip_recall"),
+        "clip_macro_f1": mean("clip_f1"),
+        "clip_map": mean("clip_ap"),
+        "num_object_queries": len(with_objects),
+    }
+    if with_objects:
+        summary.update({
+            "object_macro_f1": mean("f1", with_objects),
+            "object_map": mean("ap", with_objects),
+            "object_clip_macro_f1": mean("clip_f1", with_objects),
+            "object_clip_map": mean("clip_ap", with_objects),
+        })
+    return summary
+
+
+class MaskCache:
+    """
+    Frames inside the returned clips for each query, YOLO weight, and
+    threshold in SWEEP_THRESHOLDS, computed once and reused by every sweep.
+    """
+
+    def __init__(self, cases: list[dict]) -> None:
+        self.cases = cases
+        self._masks: dict[tuple[int, float], np.ndarray] = {}
+
+    def scores(self, i: int, weight: float) -> np.ndarray:
+        case = self.cases[i]
+        return combine_scores(case["clip"], case["objects"], weight)
+
+    def masks(self, i: int, weight: float) -> np.ndarray:
+        """(thresholds, frames) mask of predicted frames at every sweep threshold."""
+        key = (i, round(float(weight), 6))
+        if key not in self._masks:
+            case = self.cases[i]
+            scores = self.scores(i, weight)
+            self._masks[key] = np.stack([
+                clip_frames(case["records"], case["timestamps"], scores, threshold)
+                for threshold in SWEEP_THRESHOLDS
+            ])
+        return self._masks[key]
+
+    def mask(self, i: int, weight: float, threshold: float) -> np.ndarray:
+        matches = np.flatnonzero(np.isclose(SWEEP_THRESHOLDS, threshold))
+        if matches.size:
+            return self.masks(i, weight)[matches[0]]
+        case = self.cases[i]
+        return clip_frames(case["records"], case["timestamps"], self.scores(i, weight), threshold)
+
+    def level_curve(self, idxs: list[int], weight: float) -> list[dict]:
+        """
+        Micro-averaged precision, recall, and F1 of these queries' predicted
+        frames at every threshold in SWEEP_THRESHOLDS.
+        """
+        relevant = np.concatenate([self.cases[i]["relevant"] for i in idxs])
+        stacked = np.concatenate([self.masks(i, weight) for i in idxs], axis=1)
+        curve = []
+        for threshold, predicted in zip(SWEEP_THRESHOLDS, stacked):
+            #precision is undefined when no clip is returned
+            if not predicted.any():
+                continue
+            precision, recall, f1 = precision_recall(predicted, relevant)
+            curve.append({"threshold": float(threshold), "precision": precision,
+                          "recall": recall, "f1": f1})
+        return curve
+
+    def query_scores(self, i: int, weight: float) -> np.ndarray:
+        """(thresholds, 2) precision and F1 of one query at every sweep threshold."""
+        key = (i, round(float(weight), 6), "pf")
+        if key not in self._masks:
+            relevant = self.cases[i]["relevant"]
+            self._masks[key] = np.array([
+                [p, f1] for p, _, f1 in
+                (precision_recall(mask, relevant) for mask in self.masks(i, weight))
+            ])
+        return self._masks[key]
+
+    def tune_thresholds(self, idxs: list[int], weight: float) -> dict[str, float]:
+        """
+        Threshold of each complexity level with the best mean F1 over its
+        queries, so the thresholds together maximize macro F1 (each query's
+        F1 depends only on its own level's threshold). Ties go to the
+        threshold with higher mean precision.
+        """
+        thresholds = dict(COMPLEXITY_THRESHOLDS)
+        for level in LEVELS:
+            level_idxs = [i for i in idxs if self.cases[i]["complexity"] == level]
+            if not level_idxs:
+                continue
+            mean = np.mean([self.query_scores(i, weight) for i in level_idxs], axis=0)
+            best = max(range(len(SWEEP_THRESHOLDS)),
+                       key=lambda t: (round(mean[t, 1], 6), mean[t, 0]))
+            thresholds[level] = float(SWEEP_THRESHOLDS[best])
+        return thresholds
+
+    def macro(self, idxs: list[int], weight: float, thresholds: dict[str, float]) -> dict:
+        """Macro F1 and mAP of these queries at these settings."""
+        f1s, aps = [], []
+        for i in idxs:
+            case = self.cases[i]
+            predicted = self.mask(i, weight, thresholds[case["complexity"]])
+            f1s.append(precision_recall(predicted, case["relevant"])[2])
+            aps.append(average_precision(self.scores(i, weight), case["relevant"]))
+        return {"macro_f1": float(np.mean(f1s)), "map": float(np.mean(aps))}
+
+
+def yolo_weight_curve(sweep: MaskCache, idxs: list[int]) -> list[dict]:
+    """
+    Macro F1 and mAP at every weight in SWEEP_YOLO_WEIGHTS, with each query
+    at its current complexity threshold. Weight 0 is CLIP alone. The object_
+    scores cover only the queries that name a COCO class.
+    """
+    with_objects = [i for i in idxs if sweep.cases[i]["objects"].any()]
+    curve = []
+    for weight in SWEEP_YOLO_WEIGHTS:
+        point = {"weight": float(weight),
+                 **sweep.macro(idxs, weight, COMPLEXITY_THRESHOLDS)}
+        objects = (sweep.macro(with_objects, weight, COMPLEXITY_THRESHOLDS)
+                   if with_objects else {"macro_f1": 0.0, "map": 0.0})
+        point.update({"object_macro_f1": objects["macro_f1"], "object_map": objects["map"]})
+        curve.append(point)
+    return curve
+
+
+def joint_tuning(sweep: MaskCache, idxs: list[int]) -> dict:
+    """
+    For each YOLO weight, the best-F1 threshold of each complexity level and
+    the macro F1 and mAP they give. The best weight has the highest macro F1.
+    """
+    curve = []
+    for weight in SWEEP_YOLO_WEIGHTS:
+        thresholds = sweep.tune_thresholds(idxs, weight)
+        curve.append({"weight": float(weight), "thresholds": thresholds,
+                      **sweep.macro(idxs, weight, thresholds)})
+    best = max(curve, key=lambda p: (round(p["macro_f1"], 6), p["map"]))
+    current = sweep.macro(idxs, YOLO_WEIGHT, COMPLEXITY_THRESHOLDS)
+    return {"curve": curve, "best": best, "current": current}
+
+
+def tune_settings(sweep: MaskCache, idxs: list[int]) -> tuple[float, dict[str, float]]:
+    """YOLO weight and complexity thresholds with the best macro F1 on these queries."""
+    best = max(joint_tuning(sweep, idxs)["curve"],
+               key=lambda p: (round(p["macro_f1"], 6), p["map"]))
+    return best["weight"], best["thresholds"]
+
+
+def cross_video_check(sweep: MaskCache, cases: list[dict], yolo_weight: float) -> list[dict]:
+    """
+    Tune the YOLO weight and thresholds on every other video, then score the
+    video left out, to see whether tuned settings carry over to new videos.
+    Also reports the current settings and settings tuned on the video itself
+    (an upper bound, since it is tuned on its own answers).
+    """
+    samples = sorted({case["sample"] for case in cases})
+    if len(samples) < 2:
+        return []
+    checks = []
+    for sample in samples:
+        test = [i for i, case in enumerate(cases) if case["sample"] == sample]
+        train = [i for i, case in enumerate(cases) if case["sample"] != sample]
+        weight, thresholds = tune_settings(sweep, train)
+        own_weight, own_thresholds = tune_settings(sweep, test)
+        checks.append({
+            "sample": sample,
+            "num_queries": len(test),
+            "current": sweep.macro(test, yolo_weight, COMPLEXITY_THRESHOLDS),
+            "tuned_on_others": {"weight": weight, "thresholds": thresholds,
+                                **sweep.macro(test, weight, thresholds)},
+            "tuned_on_itself": {"weight": own_weight, "thresholds": own_thresholds,
+                                **sweep.macro(test, own_weight, own_thresholds)},
+        })
+    return checks
 
 
 def clip_frames(records: list[dict], timestamps: np.ndarray, scores: np.ndarray,
@@ -409,27 +686,6 @@ def clip_frames(records: list[dict], timestamps: np.ndarray, scores: np.ndarray,
     return np.array([
         any(clip["start_sec"] <= t <= clip["end_sec"] for clip in clips) for t in timestamps
     ], dtype=bool)
-
-
-def threshold_curve(records: list[dict], timestamps: np.ndarray,
-                    queries: list[tuple[np.ndarray, np.ndarray]]) -> list[dict]:
-    """
-    Micro-averaged precision, recall, and F1 of the frames inside the
-    returned clips, for every threshold in SWEEP_THRESHOLDS.
-    """
-    relevant = np.concatenate([r for _, r in queries])
-    curve = []
-    for threshold in SWEEP_THRESHOLDS:
-        predicted = np.concatenate([
-            clip_frames(records, timestamps, scores, threshold) for scores, _ in queries
-        ])
-        #precision is undefined when no clip is returned
-        if not predicted.any():
-            continue
-        precision, recall, f1 = precision_recall(predicted, relevant)
-        curve.append({"threshold": float(threshold), "precision": precision,
-                      "recall": recall, "f1": f1})
-    return curve
 
 
 def point_at(curve: list[dict], threshold: float) -> dict:
@@ -470,6 +726,20 @@ def _wrap_label(text: str, width: int = 40, max_lines: int = 3) -> str:
     return "\n".join(lines)
 
 
+def _query_dir(out_dir: Path, number: int, query: dict) -> Path:
+    slug = re.sub(r"[^a-z0-9]+", "_", query["query"].lower()).strip("_")[:50]
+    return out_dir / f"{query['sample']:05d}_{number:02d}_{slug}"
+
+
+def _queries_by_video(results: dict) -> dict[str, list[tuple[int, dict]]]:
+    """(number, query) pairs of each video path, numbered from 1 within each video."""
+    by_video: dict[str, list[tuple[int, dict]]] = {}
+    for query in results["queries"]:
+        pairs = by_video.setdefault(query["video_path"], [])
+        pairs.append((len(pairs) + 1, query))
+    return by_video
+
+
 def save_query_frames(results: dict, out_dir: Path) -> int:
     """
     Save each query's frames as images, sorted into tp (hit), fp (false alarm),
@@ -480,102 +750,105 @@ def save_query_frames(results: dict, out_dir: Path) -> int:
     #clear images from earlier runs so removed queries do not linger
     shutil.rmtree(out_dir, ignore_errors=True)
 
-    capture = cv2.VideoCapture(results["summary"]["video_path"])
-    if not capture.isOpened():
-        raise RuntimeError(f"Could not open video: {results['summary']['video_path']}")
-
-    #map each needed frame to every image path it is saved to
-    destinations: dict[int, list[Path]] = {}
-    for number, query in enumerate(results["queries"], start=1):
-        slug = re.sub(r"[^a-z0-9]+", "_", query["query"].lower()).strip("_")[:50]
-        query_dir = out_dir / f"{number:02d}_{slug}"
-        for outcome, frames in query["frames"].items():
-            for frame in frames:
-                destinations.setdefault(frame["frame_number"], []).append(
-                    query_dir / outcome
-                    / f"{frame['timestamp_sec']:07.2f}s_score{frame['score']:.3f}.jpg"
-                )
-
-    #read sequentially, since seeking in H.264 can decode the wrong frame
     written = 0
-    try:
-        frame_idx = 0
-        last = max(destinations, default=-1)
-        while frame_idx <= last:
-            #grab skips decoding frames that are not needed
-            if not capture.grab():
-                break
-            if frame_idx in destinations:
-                ok, image = capture.retrieve()
-                if ok:
-                    for destination in destinations[frame_idx]:
-                        destination.parent.mkdir(parents=True, exist_ok=True)
-                        cv2.imwrite(str(destination), image)
-                        written += 1
-            frame_idx += 1
-    finally:
-        capture.release()
+    for video_path, queries in _queries_by_video(results).items():
+        capture = cv2.VideoCapture(video_path)
+        if not capture.isOpened():
+            raise RuntimeError(f"Could not open video: {video_path}")
+
+        #map each needed frame to every image path it is saved to
+        destinations: dict[int, list[Path]] = {}
+        for number, query in queries:
+            query_dir = _query_dir(out_dir, number, query)
+            for outcome, frames in query["frames"].items():
+                for frame in frames:
+                    destinations.setdefault(frame["frame_number"], []).append(
+                        query_dir / outcome
+                        / f"{frame['timestamp_sec']:07.2f}s_score{frame['score']:.3f}.jpg"
+                    )
+
+        #read sequentially, since seeking in H.264 can decode the wrong frame
+        try:
+            frame_idx = 0
+            last = max(destinations, default=-1)
+            while frame_idx <= last:
+                #grab skips decoding frames that are not needed
+                if not capture.grab():
+                    break
+                if frame_idx in destinations:
+                    ok, image = capture.retrieve()
+                    if ok:
+                        for destination in destinations[frame_idx]:
+                            destination.parent.mkdir(parents=True, exist_ok=True)
+                            cv2.imwrite(str(destination), image)
+                            written += 1
+                frame_idx += 1
+        finally:
+            capture.release()
     return written
 
 
 def save_query_clips(results: dict, out_dir: Path) -> int:
     """
     Cut each query's search clips (predicted) and annotated ranges (expected)
-    out of the video as mp4 files. Returns the number of clips written.
+    out of its video as mp4 files. Returns the number of clips written.
     """
     import cv2
 
     #clear clips from earlier runs so removed queries do not linger
     shutil.rmtree(out_dir, ignore_errors=True)
 
-    capture = cv2.VideoCapture(results["summary"]["video_path"])
-    if not capture.isOpened():
-        raise RuntimeError(f"Could not open video: {results['summary']['video_path']}")
-    fps = capture.get(cv2.CAP_PROP_FPS) or 30.0
-    size = (int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)), int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+    written = 0
+    for video_path, queries in _queries_by_video(results).items():
+        capture = cv2.VideoCapture(video_path)
+        if not capture.isOpened():
+            raise RuntimeError(f"Could not open video: {video_path}")
+        fps = capture.get(cv2.CAP_PROP_FPS) or 30.0
+        size = (int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)),
+                int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)))
 
-    #(first frame, last frame, output path) of every clip
-    segments = []
-    for number, query in enumerate(results["queries"], start=1):
-        slug = re.sub(r"[^a-z0-9]+", "_", query["query"].lower()).strip("_")[:50]
-        query_dir = out_dir / f"{number:02d}_{slug}"
-        for kind, ranges in (("predicted", query["clips"]), ("expected", query["ranges"])):
-            for start, end in ranges:
-                path = query_dir / kind / f"{start:07.2f}s-{end:07.2f}s.mp4"
-                segments.append((int(start * fps), int(end * fps), path))
+        #(first frame, last frame, output path) of every clip
+        segments = []
+        for number, query in queries:
+            query_dir = _query_dir(out_dir, number, query)
+            for kind, ranges in (("predicted", query["clips"]), ("expected", query["ranges"])):
+                for start, end in ranges:
+                    path = query_dir / kind / f"{start:07.2f}s-{end:07.2f}s.mp4"
+                    segments.append((int(start * fps), int(end * fps), path))
 
-    #read sequentially, since seeking in H.264 can decode the wrong frame
-    writers = {}
-    try:
-        frame_idx = 0
-        last = max((end for _, end, _ in segments), default=-1)
-        while frame_idx <= last:
-            active = [s for s in segments if s[0] <= frame_idx <= s[1]]
-            if not active:
-                if not capture.grab():
+        #read sequentially, since seeking in H.264 can decode the wrong frame
+        writers = {}
+        try:
+            frame_idx = 0
+            last = max((end for _, end, _ in segments), default=-1)
+            while frame_idx <= last:
+                active = [s for s in segments if s[0] <= frame_idx <= s[1]]
+                if not active:
+                    if not capture.grab():
+                        break
+                    frame_idx += 1
+                    continue
+                ok, image = capture.read()
+                if not ok:
                     break
+                for _, _, path in active:
+                    if path not in writers:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        writers[path] = cv2.VideoWriter(
+                            str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, size
+                        )
+                    writers[path].write(image)
+                #close clips that just ended
+                for _, end, path in active:
+                    if end == frame_idx and path in writers:
+                        writers[path].release()
                 frame_idx += 1
-                continue
-            ok, image = capture.read()
-            if not ok:
-                break
-            for _, _, path in active:
-                if path not in writers:
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    writers[path] = cv2.VideoWriter(
-                        str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, size
-                    )
-                writers[path].write(image)
-            #close clips that just ended
-            for _, end, path in active:
-                if end == frame_idx and path in writers:
-                    writers[path].release()
-            frame_idx += 1
-    finally:
-        capture.release()
-        for writer in writers.values():
-            writer.release()
-    return len(writers)
+        finally:
+            capture.release()
+            for writer in writers.values():
+                writer.release()
+        written += len(writers)
+    return written
 
 
 def _save_figure(fig, path: Path) -> bool:
@@ -611,7 +884,9 @@ def plot_results(results: dict, out_dir: Path) -> list[Path]:
     paths = []
 
     #per-query bar charts, with extra room per row for multi-line labels
-    labels = [_wrap_label(r["query"]) for r in queries]
+    several = len(results.get("videos", [])) > 1
+    labels = [_wrap_label(f"[{r['sample']}] {r['query']}" if several else r["query"])
+              for r in queries]
     row = 0.45 + 0.18 * max(label.count("\n") for label in labels) if labels else 0.45
     height = max(5.0, row * len(queries) + 2.0)
 
@@ -713,25 +988,45 @@ def plot_results(results: dict, out_dir: Path) -> list[Path]:
     if _save_figure(fig, path):
         paths.append(path)
 
+    #macro F1 and mAP as the YOLO weight grows, from CLIP only at 0
+    sweep = results.get("yolo_sweep", [])
+    if sweep:
+        fig, ax = plt.subplots(figsize=(6.5, 4.5), facecolor=COLORS["surface"])
+        _style_axes(ax)
+        weights = [p["weight"] for p in sweep]
+        for key, label, color, style in (
+            ("macro_f1", "Macro F1, all queries", COLORS["f1"], "-"),
+            ("map", "mAP, all queries", COLORS["ap"], "-"),
+            ("object_macro_f1", "Macro F1, object queries", COLORS["f1"], "--"),
+            ("object_map", "mAP, object queries", COLORS["ap"], "--"),
+        ):
+            ax.plot(weights, [p[key] for p in sweep], color=color, linewidth=2,
+                    linestyle=style, label=label)
+        ax.axvline(summary["yolo_weight"], color=COLORS["muted"], linewidth=1, linestyle=":")
+        ax.annotate(f"search {summary['yolo_weight']:.2f}", (summary["yolo_weight"], 0.96),
+                    xytext=(6, 0), textcoords="offset points", fontsize=8,
+                    color=COLORS["muted"])
+        ax.set_xlim(weights[0], weights[-1])
+        ax.set_ylim(0, 1.02)
+        ax.set_xlabel("YOLO weight (0 = CLIP only)", color=COLORS["muted"])
+        ax.set_ylabel("Score", color=COLORS["muted"])
+        ax.set_title("Search quality by YOLO weight", loc="left",
+                     color=COLORS["text"], fontsize=11)
+        ax.legend(loc="lower right", frameon=False, fontsize=8)
+        fig.tight_layout()
+        path = out_dir / "yolo_weight_sweep.png"
+        if _save_figure(fig, path):
+            paths.append(path)
+
     return paths
 
 
-def format_report(results: dict) -> str:
-    summary = results["summary"]
+def _format_thresholds(thresholds: dict[str, float]) -> str:
+    return " ".join(f"{level[0]}={thresholds[level]:.3f}" for level in LEVELS)
+
+
+def _summary_lines(summary: dict) -> list[str]:
     lines = [
-        f"Video: {summary['title']}  ({summary['duration_sec']}s, {summary['num_frames']} frames)",
-        f"Queries: {summary['num_queries']}",
-        "",
-        f"{'level':<9} {'thr':>5} {'P':>5} {'R':>5} {'F1':>5} {'AP':>5} {'IoU':>5}  query",
-    ]
-    for r in results["queries"]:
-        lines.append(
-            f"{r['complexity']:<9} {r['threshold']:5.3f} "
-            f"{r['precision']:5.2f} {r['recall']:5.2f} {r['f1']:5.2f} "
-            f"{r['ap']:5.2f} {r['iou']:5.2f}  {_shorten(r['query'], 80)}"
-        )
-    lines += [
-        "",
         f"Macro precision: {summary['macro_precision']:.3f}",
         f"Macro recall:    {summary['macro_recall']:.3f}",
         f"Macro F1:        {summary['macro_f1']:.3f}",
@@ -742,7 +1037,65 @@ def format_report(results: dict) -> str:
         f"Mean IoU:        {summary['mean_iou']:.3f}",
         f"Random baseline precision: {summary['baseline_precision']:.3f}",
         f"Random baseline mAP:       {summary['baseline_map']:.3f}",
+        "",
+        f"CLIP + YOLO (weight {summary['yolo_weight']:.2f}) vs. CLIP only:",
+        f"  All {summary['num_queries']} queries:      "
+        f"F1 {summary['macro_f1']:.3f} vs {summary['clip_macro_f1']:.3f}   "
+        f"mAP {summary['map']:.3f} vs {summary['clip_map']:.3f}",
     ]
+    if summary["num_object_queries"]:
+        lines.append(
+            f"  {summary['num_object_queries']} queries naming COCO objects: "
+            f"F1 {summary['object_macro_f1']:.3f} vs {summary['object_clip_macro_f1']:.3f}   "
+            f"mAP {summary['object_map']:.3f} vs {summary['object_clip_map']:.3f}"
+        )
+    return lines
+
+
+def format_report(results: dict) -> str:
+    lines = []
+    for video in results["videos"]:
+        lines += [
+            f"Video {video['sample']}: {video['title']}  "
+            f"({video['duration_sec']}s, {video['num_frames']} frames)",
+            "",
+            f"{'level':<9} {'thr':>5} {'P':>5} {'R':>5} {'F1':>5} {'AP':>5} {'IoU':>5}  "
+            f"{'clipF1':>6} {'clipAP':>6}  {'yolo':<8} query",
+        ]
+        for r in results["queries"]:
+            if r["sample"] != video["sample"]:
+                continue
+            lines.append(
+                f"{r['complexity']:<9} {r['threshold']:5.3f} "
+                f"{r['precision']:5.2f} {r['recall']:5.2f} {r['f1']:5.2f} "
+                f"{r['ap']:5.2f} {r['iou']:5.2f}  "
+                f"{r['clip_f1']:6.2f} {r['clip_ap']:6.2f}  "
+                f"{','.join(r['objects']) or '-':<8} {_shorten(r['query'], 70)}"
+            )
+        summary = video["summary"]
+        lines += [
+            f"  {summary['num_queries']} queries: macro F1 {summary['macro_f1']:.3f} "
+            f"(CLIP only {summary['clip_macro_f1']:.3f})   "
+            f"mAP {summary['map']:.3f} (CLIP only {summary['clip_map']:.3f})",
+            "",
+        ]
+
+    if len(results["videos"]) > 1:
+        lines += [f"All {len(results['videos'])} videos together:"]
+    lines += _summary_lines(results["summary"])
+
+    summary = results["summary"]
+    sweep = results.get("yolo_sweep", [])
+    if sweep:
+        lines += ["", "YOLO weight sweep (complexity thresholds unchanged; 0 = CLIP only):",
+                  f"  {'weight':>6} {'F1':>6} {'mAP':>6} {'objF1':>6} {'objmAP':>6}"]
+        for point in sweep:
+            mark = "  <- search" if abs(point["weight"] - summary["yolo_weight"]) < 1e-9 else ""
+            lines.append(
+                f"  {point['weight']:6.2f} {point['macro_f1']:6.3f} {point['map']:6.3f} "
+                f"{point['object_macro_f1']:6.3f} {point['object_map']:6.3f}{mark}"
+            )
+
     lines += ["", "Thresholds by prompt complexity (micro-averaged over each level's queries):"]
     for level, info in results["levels"].items():
         current, fixed, best = info["current"], info["fixed"], info["best"]
@@ -754,32 +1107,60 @@ def format_report(results: dict) -> str:
             f"best {best['threshold']:.3f}: P={best['precision']:.2f} "
             f"R={best['recall']:.2f} F1={best['f1']:.2f}"
         )
-    retune = {
-        level: info["best"]["threshold"]
-        for level, info in results["levels"].items()
-        if abs(info["best"]["threshold"] - info["threshold"]) > 1e-9
-    }
-    if retune:
-        lines.append(f"  Best-F1 thresholds differ for: {retune} "
-                     "(update COMPLEXITY_THRESHOLDS in src/search.py to use them)")
+
+    joint = results["joint"]
+    lines += ["", "Joint tuning (best threshold per level at each YOLO weight, all queries):",
+              f"  {'weight':>6} {'F1':>6} {'mAP':>6}  thresholds (simple, moderate, complex)"]
+    for point in joint["curve"]:
+        mark = "  <- best" if point is joint["best"] or point == joint["best"] else ""
+        lines.append(f"  {point['weight']:6.2f} {point['macro_f1']:6.3f} {point['map']:6.3f}  "
+                     f"{_format_thresholds(point['thresholds'])}{mark}")
+    best, current = joint["best"], joint["current"]
+    lines.append(
+        f"  Current settings (weight {YOLO_WEIGHT:.2f}, "
+        f"{_format_thresholds(COMPLEXITY_THRESHOLDS)}): "
+        f"F1 {current['macro_f1']:.3f}  mAP {current['map']:.3f}"
+    )
+    if (abs(best["weight"] - YOLO_WEIGHT) > 1e-9
+            or any(abs(best["thresholds"][l] - COMPLEXITY_THRESHOLDS[l]) > 1e-9 for l in LEVELS)):
+        lines.append(
+            f"  Best: weight {best['weight']:.2f}, {_format_thresholds(best['thresholds'])} "
+            f"(update YOLO_WEIGHT and COMPLEXITY_THRESHOLDS in src/search.py to use them)"
+        )
+
+    checks = results.get("cross_video", [])
+    if checks:
+        lines += ["", "Cross-video check (macro F1 on each video; settings tuned without it "
+                      "show how well tuning carries over):"]
+        for check in checks:
+            others, itself = check["tuned_on_others"], check["tuned_on_itself"]
+            lines.append(
+                f"  video {check['sample']} ({check['num_queries']} queries): "
+                f"current {check['current']['macro_f1']:.3f}  |  "
+                f"tuned on other videos {others['macro_f1']:.3f} "
+                f"(w={others['weight']:.2f} {_format_thresholds(others['thresholds'])})  |  "
+                f"tuned on itself {itself['macro_f1']:.3f} "
+                f"(w={itself['weight']:.2f} {_format_thresholds(itself['thresholds'])})"
+            )
     return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Measure search precision and recall on a FineVideo sample.",
+        description="Measure search precision and recall on FineVideo samples.",
     )
     parser.add_argument(
         "--skip",
         type=int,
-        default=0,
-        help="Index of the FineVideo sample to download (default: 0).",
+        nargs="+",
+        default=[0],
+        help="Indexes of the FineVideo samples to evaluate together (default: 0).",
     )
     parser.add_argument(
         "--eval-dir",
         type=Path,
         default=EVAL_DIR,
-        help="Directory for the eval video, index, and results (default: data/eval).",
+        help="Directory for the eval videos, index, and results (default: data/eval).",
     )
     parser.add_argument(
         "--no-frames",
@@ -791,24 +1172,40 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Do not save each query's predicted and expected video clips.",
     )
+    parser.add_argument(
+        "--yolo-model",
+        default=DEFAULT_MODEL,
+        help=f"YOLO weights for object detection (default: {DEFAULT_MODEL}).",
+    )
+    parser.add_argument(
+        "--yolo-weight",
+        type=float,
+        default=YOLO_WEIGHT,
+        help=f"Weight of the YOLO score in search (default: {YOLO_WEIGHT}; 0 for CLIP only).",
+    )
     args = parser.parse_args(argv)
     eval_dir = args.eval_dir
-    queries_path = eval_dir / f"queries_{args.skip:05d}.json"
 
     try:
         use_eval_database(eval_dir)
-        video_id, metadata = prepare_video(eval_dir, args.skip, queries_path)
-        if not queries_path.is_file():
-            create_query_template(queries_path, metadata)
-        queries = load_queries(queries_path)
-        if not queries:
-            print(f"No queries yet. Fill in {queries_path.resolve()} and run again.")
-            return 0
+        videos = []
+        for skip in dict.fromkeys(args.skip):
+            queries_path = eval_dir / f"queries_{skip:05d}.json"
+            video_id, metadata = prepare_video(eval_dir, skip, queries_path, args.yolo_model)
+            if not queries_path.is_file():
+                create_query_template(queries_path, metadata)
+            queries = load_queries(queries_path)
+            if not queries:
+                print(f"No queries yet for sample {skip}. "
+                      f"Fill in {queries_path.resolve()} and run again.")
+                return 0
+            videos.append({"sample": skip, "video_id": video_id,
+                           "metadata": metadata, "queries": queries})
 
         from src.clip_encoder import CLIPEncoder
 
         encoder = CachedTextEncoder(CLIPEncoder())
-        results = evaluate(eval_dir, video_id, metadata, queries, encoder)
+        results = evaluate(eval_dir, videos, encoder, yolo_weight=args.yolo_weight)
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

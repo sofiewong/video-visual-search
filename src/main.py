@@ -6,7 +6,13 @@ import argparse
 import sys
 from pathlib import Path
 
-from src.index_builder import build_index, load_unindexed_records, remove_deleted_videos
+from src.index_builder import (
+    build_index,
+    detect_indexed_videos,
+    load_unindexed_records,
+    remove_deleted_videos,
+)
+from src.object_detector import DEFAULT_MODEL
 from src.search import format_hits, search_query
 from src import database
 from src.database import (
@@ -67,7 +73,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional single video file instead of processing --input-dir.",
     )
 
-    index = subparsers.add_parser("index", help="Encode frames with CLIP and build a FAISS index.")
+    index = subparsers.add_parser("index", help="Encode frames with CLIP, detect objects with YOLO, and build a FAISS index.")
     index.add_argument(
         "--output-dir",
         type=Path,
@@ -81,6 +87,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Where to write frames.faiss (default: data/index).",
     )
     index.add_argument("--batch-size", type=int, default=32)
+    index.add_argument(
+        "--yolo-model",
+        default=DEFAULT_MODEL,
+        help=f"YOLO weights for object detection (default: {DEFAULT_MODEL}).",
+    )
 
     search = subparsers.add_parser("search", help="Search frames with a natural-language query.")
     search.add_argument(
@@ -207,6 +218,9 @@ def run_index(args: argparse.Namespace) -> int:
         for video_path in remove_deleted_videos(args.index_dir):
             print(f"Removed deleted video: {video_path}")
 
+        #detect objects in videos indexed before YOLO, or with other weights
+        detect_indexed_videos(model_name=args.yolo_model, batch_size=args.batch_size)
+
         records = load_unindexed_records()
 
         if not records:
@@ -218,6 +232,7 @@ def run_index(args: argparse.Namespace) -> int:
             index_dir=args.index_dir,
             frames_dir=args.output_dir / "frames",
             batch_size=args.batch_size,
+            yolo_model=args.yolo_model,
         )
         index_path = Path(args.index_dir) / "frames.faiss"
         print(f"Indexed frames: {count}")

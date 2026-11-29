@@ -7,6 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from src.object_detector import Detection
 from src.video_processor import FrameRecord
 
 DIM = 512
@@ -35,6 +36,26 @@ class FakeEncoder:
         vector = np.zeros((1, self.dim), dtype=np.float32)
         vector[0, 0 if "bicycle" in query.lower() else 1] = 1.0
         return vector
+
+
+class FakeDetector:
+    """Detector that finds the same objects in every image, so tests do not load YOLO.
+
+    objects: (class_name, confidence) pairs reported for each image.
+    """
+
+    model_name = "fake-yolo.pt"
+
+    def __init__(self, objects: list[tuple[str, float]] | None = None) -> None:
+        self.objects = [("person", 0.9)] if objects is None else objects
+        self.calls: list[list] = []
+
+    def detect_images(self, images, batch_size: int = 32) -> list[list[Detection]]:
+        self.calls.append(list(images))
+        return [
+            [Detection(name, conf, 0.1, 0.1, 0.5, 0.5) for name, conf in self.objects]
+            for _ in images
+        ]
 
 
 def unit(index: int, dim: int = DIM) -> np.ndarray:

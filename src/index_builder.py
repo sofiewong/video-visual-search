@@ -12,11 +12,15 @@ import numpy as np
 from src.database import (
     delete_videos,
     get_frame_video_ids,
+    get_undetected_videos,
+    get_video_frame_records,
     get_video_paths,
     load_unindexed_frame_records,
     mark_video_indexed,
+    save_detections,
     save_frame_metadata,
 )
+from src.object_detector import DEFAULT_MODEL, ObjectDetector, iter_video_frames
 from src.video_processor import FrameRecord
 
 
@@ -41,6 +45,12 @@ def _default_encoder() -> ImageEncoder:
     from src.clip_encoder import CLIPEncoder
 
     return CLIPEncoder()
+
+
+def _default_detector(model_name: str = DEFAULT_MODEL) -> ObjectDetector:
+    from src.object_detector import YOLODetector
+
+    return YOLODetector(model_name)
 
 
 def save_index(
@@ -146,14 +156,21 @@ def build_index(
     batch_size: int = 32,
     encoder: ImageEncoder | None = None,
     delete_frames: bool = True,
+    detector: ObjectDetector | None = None,
+    detect_objects: bool = True,
+    yolo_model: str = DEFAULT_MODEL,
 ) -> int:
     """
-    Encode each frame to a 512-d CLIP vector and store them in FAISS.
+    Encode each frame to a 512-d CLIP vector and store them in FAISS, and
+    save the frame's YOLO detections to SQLite.
     records: metadata of each frame to encode
     index_dir: directory to save the index to
     frames_dir: optional frame directory
     batch_size: size of batch to process
     delete_frames: delete frame images after their embeddings are saved
+    detector: YOLO detector, the default model if not given
+    detect_objects: run YOLO on the frames before they are deleted
+    yolo_model: YOLO weights used when no detector is given
     Returns the number of indexed frames.
     """
     
@@ -202,6 +219,17 @@ def build_index(
     dim = int(getattr(encoder, "dim", embeddings.shape[1]))
     if embeddings.shape[1] != dim:
         raise RuntimeError(f"Expected embedding dim {dim}, got {embeddings.shape[1]}")
+
+    #detect objects while the frame images still exist. Saved before the
+    #index, so a failure leaves the videos unindexed and the frames on disk.
+    if detect_objects:
+        detector = detector or _default_detector(yolo_model)
+        print(f"Detecting objects in {len(paths)} frames with YOLO ({detector.model_name})...")
+        detections = detector.detect_images([str(path) for path in paths], batch_size=batch_size)
+        if len(detections) != len(valid_records):
+            raise RuntimeError("Detector returned a different number of results than frames.")
+        save_detections(valid_records, detections, detector.model_name)
+        print(f"Saved {sum(len(d) for d in detections)} detections.")
 
     #save to index directory
     save_index(index_dir, embeddings, valid_records, model_name=str(model_name))
@@ -268,6 +296,68 @@ def remove_deleted_videos(index_dir: str | Path = "data/index") -> list[str]:
     return sorted(removed.values())
 
 
+def detect_indexed_videos(
+    detector: ObjectDetector | None = None,
+    model_name: str = DEFAULT_MODEL,
+    batch_size: int = 32,
+) -> int:
+    """
+    Run YOLO on indexed videos that have no detections from this model yet,
+    such as videos indexed before YOLO was added. Their frame images are
+    deleted, so the frames are read again from the source video.
+    Returns the number of videos detected.
+    """
+    if detector is not None:
+        model_name = detector.model_name
+    video_paths = get_video_paths()
+    pending = [
+        video_id for video_id in get_undetected_videos(Path(model_name).name)
+        if Path(video_paths.get(video_id) or "").is_file()
+    ]
+    if not pending:
+        return 0
+
+    detector = detector or _default_detector(model_name)
+    detected = 0
+    for video_id in pending:
+        records = get_video_frame_records(video_id)
+        video_path = video_paths[video_id]
+        print(f"Detecting objects in {Path(video_path).name} "
+              f"({len(records)} frames, {detector.model_name})...")
+        by_number = {int(r["frame_number"]): [] for r in records}
+
+        #detect a batch at a time so a long video is never fully in memory
+        batch_numbers: list[int] = []
+        batch_images: list[np.ndarray] = []
+
+        def flush() -> None:
+            for number, found in zip(
+                batch_numbers, detector.detect_images(batch_images, batch_size=batch_size)
+            ):
+                by_number[number] = found
+            batch_numbers.clear()
+            batch_images.clear()
+
+        try:
+            for number, image in iter_video_frames(video_path, list(by_number)):
+                batch_numbers.append(number)
+                batch_images.append(image)
+                if len(batch_images) >= batch_size:
+                    flush()
+            if batch_images:
+                flush()
+        except RuntimeError as exc:
+            #an unreadable video only loses its detections, not the whole run
+            print(f"  Skipped: {exc}")
+            continue
+
+        detections = [by_number[int(r["frame_number"])] for r in records]
+        save_detections(records, detections, detector.model_name)
+        print(f"  Saved {sum(len(d) for d in detections)} detections.")
+        detected += 1
+    return detected
+
+
 def load_unindexed_records() -> list[FrameRecord]:
     """Return frame records for extracted videos that are not indexed yet."""
     return [
@@ -298,10 +388,17 @@ def main(argv: list[str] | None = None) -> int:
         help="Directory to write frames.faiss and sidecar metadata.",
     )
     parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument(
+        "--yolo-model",
+        default=DEFAULT_MODEL,
+        help=f"YOLO weights for object detection (default: {DEFAULT_MODEL}).",
+    )
     args = parser.parse_args(argv)
     try:
         for video_path in remove_deleted_videos(args.index_dir):
             print(f"Removed deleted video: {video_path}")
+
+        detect_indexed_videos(model_name=args.yolo_model, batch_size=args.batch_size)
 
         records = load_unindexed_records()
         if not records:
@@ -313,6 +410,7 @@ def main(argv: list[str] | None = None) -> int:
             index_dir=args.index_dir,
             frames_dir=args.output_dir / "frames",
             batch_size=args.batch_size,
+            yolo_model=args.yolo_model,
         )
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
