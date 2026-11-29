@@ -208,6 +208,95 @@ def prepare_video(eval_dir: Path, skip: int, queries_path: Path,
     return video_id, metadata
 
 
+INDEX_TIMES_FILENAME = "index_times.json"
+
+
+def _sync_cuda() -> None:
+    #GPU work is asynchronous; wait for it so a stage's time includes it
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+    except ImportError:
+        pass
+
+
+def measure_index_time(video_path: Path, encoder, detector, batch_size: int = 32) -> dict:
+    """
+    Time each indexing stage of one video: frame extraction, CLIP encoding,
+    and YOLO detection. Frames go to a temporary folder and nothing is saved
+    to the eval index or database. Models are loaded before timing, and one
+    warm-up frame is run through each, so load time is not counted.
+    """
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        start = time.perf_counter()
+        video, records = process_video(Path(video_path), Path(tmp), SAMPLE_INTERVAL_SEC)
+        extract_sec = time.perf_counter() - start
+        paths = [record.frame_path for record in records]
+        if not paths:
+            raise RuntimeError(f"No frames extracted from {video_path}")
+
+        encoder.encode_images(paths[:1], batch_size=1)
+        detector.detect_images(paths[:1], batch_size=1)
+        _sync_cuda()
+
+        start = time.perf_counter()
+        encoder.encode_images(paths, batch_size=batch_size)
+        _sync_cuda()
+        clip_sec = time.perf_counter() - start
+
+        start = time.perf_counter()
+        detector.detect_images(paths, batch_size=batch_size)
+        _sync_cuda()
+        yolo_sec = time.perf_counter() - start
+
+    total = extract_sec + clip_sec + yolo_sec
+    device = getattr(encoder, "device", "cpu")
+    if device == "cuda":
+        import torch
+        device = f"cuda ({torch.cuda.get_device_name(0)})"
+    return {
+        "num_frames": len(paths),
+        "duration_sec": video.duration_sec,
+        "extract_sec": round(extract_sec, 3),
+        "clip_sec": round(clip_sec, 3),
+        "yolo_sec": round(yolo_sec, 3),
+        "total_sec": round(total, 3),
+        "ms_per_frame": round(1000 * total / len(paths), 1),
+        "realtime_factor": round(video.duration_sec / total, 1) if total else None,
+        "device": device,
+        "yolo_model": detector.model_name,
+    }
+
+
+def index_times(eval_dir: Path, samples: list[int], yolo_model: str = DEFAULT_MODEL,
+                retime: bool = False) -> dict[int, dict]:
+    """
+    Index time of each sample, read from index_times.json. Samples not timed
+    yet with this YOLO model (or every sample, with retime) are timed now and
+    the file is updated.
+    """
+    path = eval_dir / INDEX_TIMES_FILENAME
+    stored = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    pending = [
+        s for s in samples
+        if retime or stored.get(str(s), {}).get("yolo_model") != Path(yolo_model).name
+    ]
+    if pending:
+        from src.clip_encoder import CLIPEncoder
+        from src.object_detector import YOLODetector
+
+        encoder, detector = CLIPEncoder(), YOLODetector(yolo_model)
+        for sample in pending:
+            video_path = eval_dir / "videos" / f"finevideo_{sample:05d}.mp4"
+            print(f"Timing indexing of {video_path.name}...")
+            stored[str(sample)] = measure_index_time(video_path, encoder, detector)
+        path.write_text(json.dumps(stored, indent=2), encoding="utf-8")
+    return {s: stored[str(s)] for s in samples}
+
+
 def parse_timestamp(text: str) -> float:
     """Convert HH:MM:SS.mmm to seconds."""
     hours, minutes, seconds = text.split(":")
@@ -366,6 +455,7 @@ def evaluate(eval_dir: Path, videos: list[dict], encoder,
             "title": metadata.get("youtube_title") or metadata["content_metadata"].get("title"),
             "duration_sec": metadata.get("duration_seconds"),
             "num_frames": len(rows),
+            "index_time": video.get("index_time"),
         })
 
         for query in video["queries"]:
@@ -1100,6 +1190,14 @@ def format_report(results: dict) -> str:
             f"(CLIP only {summary['clip_macro_f1']:.3f})   "
             f"mAP {summary['map']:.3f} (CLIP only {summary['clip_map']:.3f})"
         )
+        timing = video.get("index_time")
+        if timing:
+            lines.append(
+                f"  Index time {timing['total_sec']:.1f}s "
+                f"(extract {timing['extract_sec']:.1f}s, CLIP {timing['clip_sec']:.1f}s, "
+                f"YOLO {timing['yolo_sec']:.1f}s; {timing['ms_per_frame']:.0f} ms/frame, "
+                f"{timing['realtime_factor']:g}x real time, {timing['device']})"
+            )
         video_controls = [c for c in results.get("controls", []) if c["sample"] == video["sample"]]
         if video_controls:
             lines += ["", f"  Controls (should match nothing): "
@@ -1114,6 +1212,12 @@ def format_report(results: dict) -> str:
 
     if len(results["videos"]) > 1:
         lines += [f"All {len(results['videos'])} videos together:"]
+    timed = [v["index_time"] for v in results["videos"] if v.get("index_time")]
+    if len(timed) > 1:
+        total = sum(t["total_sec"] for t in timed)
+        frames = sum(t["num_frames"] for t in timed)
+        lines.append(f"Index time: {total:.1f}s for {frames} frames "
+                     f"({1000 * total / frames:.0f} ms/frame)")
     lines += _summary_lines(results["summary"])
     if results["summary"].get("num_controls"):
         lines.append(f"Controls returning nothing: {results['summary']['controls_passed']}"
@@ -1215,6 +1319,11 @@ def main(argv: list[str] | None = None) -> int:
         default=YOLO_WEIGHT,
         help=f"Weight of the YOLO score in search (default: {YOLO_WEIGHT}; 0 for CLIP only).",
     )
+    parser.add_argument(
+        "--retime-index",
+        action="store_true",
+        help=f"Time indexing of every sample again instead of reusing {INDEX_TIMES_FILENAME}.",
+    )
     args = parser.parse_args(argv)
     eval_dir = args.eval_dir
 
@@ -1233,6 +1342,11 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             videos.append({"sample": skip, "video_id": video_id,
                            "metadata": metadata, "queries": queries})
+
+        times = index_times(eval_dir, [v["sample"] for v in videos], args.yolo_model,
+                            retime=args.retime_index)
+        for video in videos:
+            video["index_time"] = times[video["sample"]]
 
         from src.clip_encoder import CLIPEncoder
 

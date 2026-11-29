@@ -245,8 +245,11 @@ python -m src.evaluate --skip 0 1063 609
 | `--no-clips` | off | Do not save each query's predicted and expected video clips |
 | `--yolo-model` | `yolo11s.pt` | YOLO weights; the sample is detected again if they change |
 | `--yolo-weight` | `0.03` | Weight of the YOLO score in search (`0` for CLIP only) |
+| `--retime-index` | off | Time the indexing of every sample again instead of reusing `data/eval/index_times.json` |
 
 The first run for a sample downloads its video, indexes it, and writes `data/eval/queries_<skip>.json`, prefilled with the video's annotated props and blank slots. Only the Parquet shard holding the sample is downloaded (about 500 MB), however large `--skip` is. Fill in each query's text and the time ranges where it appears (`HH:MM:SS.mmm`), then run again.
+
+**Index time.** Each sample's indexing is timed by stage: frame extraction, CLIP encoding, and YOLO detection. The timing run extracts frames to a temporary folder and saves nothing to the index. The models are loaded and warmed up on one frame first, so model load time is not counted. Times are stored in `data/eval/index_times.json` and reused, so a sample is timed again only with `--retime-index` or a different `--yolo-model`.
 
 A query with `"ranges": []` is a **control**: something the video never shows, such as "chocolate cake". Search should return nothing for it. Controls are reported separately as pass (no clip returned) or fail. They are left out of precision, recall, F1, and mAP, and are not used for tuning.
 
@@ -283,11 +286,14 @@ Templates help under either cutoff. The relative cutoff finds more, while the pe
 
 With the current settings (YOLO weight 0.03, floor 0.24, margin 0.045), per video:
 
-| Video | Macro F1 | mAP | CLIP only: F1 / mAP |
-| --- | --- | --- | --- |
-| 0 (heavy equipment) | 0.637 | 0.735 | 0.611 / 0.694 |
-| 1063 (husky) | 0.553 | 0.682 | 0.550 / 0.701 |
-| 609 (food) | 0.880 | 0.940 | 0.865 / 0.906 |
+| Video | Macro F1 | mAP | CLIP only: F1 / mAP | Index time (extract + CLIP + YOLO) | Per frame |
+| --- | --- | --- | --- | --- | --- |
+| 0 (heavy equipment) | 0.637 | 0.735 | 0.611 / 0.694 | 5.2 s (1.7 + 2.2 + 1.3) | 50 ms |
+| 1063 (husky) | 0.553 | 0.682 | 0.550 / 0.701 | 5.8 s (1.9 + 2.5 + 1.4) | 44 ms |
+| 609 (food) | 0.880 | 0.940 | 0.865 / 0.906 | 4.4 s (1.5 + 1.8 + 1.1) | 43 ms |
+| **All three** | **0.709** | **0.802** | 0.695 / 0.782 | **15.4 s** for 339 frames | **45 ms** |
+
+Index times were measured on an NVIDIA GeForce RTX 3050 Laptop GPU, with one frame sampled every 2 s. That indexes about 45 times faster than real time. YOLO adds about a quarter of the index time (1.1–1.4 s per video) for its +0.014 F1 and +0.020 mAP. Search time is not included.
 
 The food video is the easiest. Its segments are short, each shows one food up close, and the narration's topics change cleanly. It is also where YOLO helps most: its food classes appear in few frames each (pizza in 9 of 101, cake in 13) and are detected reliably. "slice of carrot cake on a plate" goes from F1 0.75 with CLIP alone to 1.00, and "potato chips in a glass bowl" from AP 0.64 to 1.00.
 
@@ -340,7 +346,7 @@ Results are saved to `data/eval/results/`:
 
 ```
 data/eval/results/
-  results.json                      # all scores, sweeps, joint tuning, cross-video check
+  results.json                      # all scores, sweeps, joint tuning, cross-video check, index times
   per_query_precision_recall.png
   per_query_ap_iou.png
   precision_recall_curve.png        # one curve per complexity level, over match margins
