@@ -1,6 +1,6 @@
 # Visual Search for Videos
 
-Natural-language search over video content. This repository currently implements **frame extraction**, **CLIP ViT-B/32 embeddings** (512-d), **FAISS indexing**, **YOLO object detection**, and **clip-level search** that returns time ranges within videos, ranked by a mix of CLIP and YOLO scores. The Streamlit UI is not included yet.
+Video visual search system to perform Natural-language search over video content.
 
 The pipeline has three steps:
 
