@@ -326,6 +326,20 @@ def is_video_indexed(video_id: str) -> bool:
     return row is not None
 
 
+def get_indexed_video_info() -> dict[str, dict]:
+    """Return when each indexed video was indexed and its frame count, newest first."""
+    with get_connection() as conn:
+        rows = conn.execute("""
+            SELECT video_id, indexed_at, frame_count
+            FROM indexed_videos
+            ORDER BY indexed_at DESC
+        """).fetchall()
+    return {
+        row["video_id"]: {"indexed_at": row["indexed_at"], "frame_count": row["frame_count"]}
+        for row in rows
+    }
+
+
 def mark_video_indexed(video_id: str, frame_count: int) -> None:
     """Mark a video as indexed after its vectors have been saved."""
     with get_connection() as conn:

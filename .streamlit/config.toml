@@ -1,0 +1,5 @@
+[theme]
+# Start in dark mode
+base = "dark"
+# Colour of buttons, the slider bar, the selected tab, checkboxes, and focused inputs
+primaryColor = "#dee2e3"

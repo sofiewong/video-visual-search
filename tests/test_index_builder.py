@@ -25,6 +25,7 @@ from src.index_builder import (
     load_unindexed_records,
     main,
     remove_deleted_videos,
+    remove_videos,
     save_index,
 )
 from tests.helpers import FakeEncoder, make_record, touch_frame
@@ -323,3 +324,25 @@ def test_main_reports_missing_frames(tmp_path: Path, capsys: pytest.CaptureFixtu
     replace_video_metadata("a", records)
     assert main(["--output-dir", str(tmp_path), "--index-dir", str(tmp_path / "index")]) == 1
     assert "No valid frame" in capsys.readouterr().err
+
+
+# remove_videos
+
+def test_remove_videos_drops_chosen_videos_and_keeps_files(tmp_path: Path) -> None:
+    index_dir = build_three_videos(tmp_path)
+    video_a = tmp_path / "videos" / "a.mp4"
+
+    assert remove_videos(["a"], index_dir) == [str(video_a)]
+
+    assert video_a.is_file()
+    embeddings = np.load(index_dir / EMBEDDING_FILENAME)
+    np.testing.assert_array_equal(embeddings, np.eye(5, 512, dtype=np.float32)[[2, 3, 4]])
+    assert faiss.read_index(str(index_dir / INDEX_FILENAME)).ntotal == 3
+    assert [r["video_id"] for r in get_all_frame_metadata()] == ["b", "c", "c"]
+    assert indexed_video_ids() == {"b": 1, "c": 2}
+
+
+def test_remove_videos_ignores_unknown_ids(tmp_path: Path) -> None:
+    index_dir = build_three_videos(tmp_path)
+    assert remove_videos(["missing"], index_dir) == []
+    assert len(get_all_frame_metadata()) == 5

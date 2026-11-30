@@ -18,6 +18,7 @@ from src.database import (
     initialize_database,
     is_video_indexed,
     load_unindexed_frame_records,
+    get_indexed_video_info,
     mark_video_indexed,
     record_to_dict,
     replace_video_metadata,
@@ -177,3 +178,24 @@ def test_mark_video_indexed_inserts_and_updates() -> None:
     assert len(rows) == 1
     assert rows[0]["frame_count"] == 5
     assert rows[0]["indexed_at"]
+
+
+def test_get_indexed_video_info_newest_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    times = iter(["2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00"])
+
+    class FakeNow:
+        def isoformat(self) -> str:
+            return next(times)
+
+    class FakeDatetime:
+        @staticmethod
+        def now(tz=None) -> FakeNow:
+            return FakeNow()
+
+    monkeypatch.setattr(database, "datetime", FakeDatetime)
+    mark_video_indexed("old", 3)
+    mark_video_indexed("new", 5)
+
+    info = get_indexed_video_info()
+    assert list(info) == ["new", "old"]
+    assert info["old"] == {"indexed_at": "2026-01-01T00:00:00+00:00", "frame_count": 3}

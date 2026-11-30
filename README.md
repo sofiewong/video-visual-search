@@ -229,6 +229,25 @@ python -m src.index_builder
 python -m src.search --query "a person riding a bicycle"
 ```
 
+## GUI
+
+A Streamlit app (`app.py`) does the same steps in the browser:
+
+```bash
+streamlit run app.py
+```
+
+The sidebar on the left switches between four pages:
+
+- **Home** (the first page): a **Start Searching** button that opens the Search page, the number of indexed videos and frames, and the most recently added videos.
+- **Search:** type a query and choose how many videos to show. Each matching video gets a player whose time bar highlights its matched clips in green. It starts at the first clip, and **Next clip** at the bottom right of the video jumps to the next one (after the last, back to the first). Click a highlighted block to jump to that clip (hover over it for its times and score), or anywhere else on the bar to seek. The player is plain HTML5 in `PLAYER_HTML` in `app.py`, and the video is streamed by Streamlit the same way `st.video` streams files.
+- **Add videos:** upload `.mp4`, `.avi`, or `.mov` files and click **Index**. Uploads are saved to `data/videos/`, then frames are extracted, encoded with CLIP, and detected with YOLO, the same as `extract` followed by `index`.
+- **Library:** every indexed video (including ones indexed from the command line) in a grid of thumbnails with its frame count. Clicking a thumbnail (it has a play icon on top) opens the video in a large pop-up player; this works the same on the Home page. The **✕** at the top right of a video's card asks for confirmation, then removes its embeddings, frame metadata, and YOLO detections from the index. The video file stays on disk unless you also tick **Also delete the video file**, which only deletes files in `data/videos/`.
+
+It uses the same `data/` folders as the command line, so videos indexed in either place are searchable in both. CLIP and YOLO are loaded once, when first needed. Uploads are limited to 200 MB per file by default; raise it with `streamlit run app.py --server.maxUploadSize 1000` (in MB). Browsers play `.mp4` (H.264) reliably, but may not play `.avi` or some `.mov` files, which can still be indexed and searched.
+
+The page layout is all in `app.py`, one `if page == ...` block per page.
+
 ## Evaluation
 
 `src/evaluate.py` measures search precision and recall against hand-annotated time ranges on videos from the [FineVideo](https://huggingface.co/datasets/HuggingFaceFV/finevideo) dataset. Everything is written to `data/eval/`, so the main index and `metadata.db` are never touched.
@@ -375,6 +394,7 @@ data/processed/metadata.db   # SQLite frame metadata
 data/index/                  # FAISS index + 512-d embeddings
 data/models/                 # downloaded YOLO weights
 data/eval/                   # evaluation videos, index, queries, and results
+app.py                       # Streamlit GUI: upload, index, search, and play clips
 src/video_processor.py       # OpenCV ingest and sampling
 src/database.py              # SQLite frame metadata
 src/clip_encoder.py          # CLIP ViT-B/32 image/text embeddings

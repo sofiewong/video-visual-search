@@ -256,11 +256,24 @@ def remove_deleted_videos(index_dir: str | Path = "data/index") -> list[str]:
     index_dir: directory containing the FAISS index
     Returns the paths of the removed videos.
     """
-    removed = {
-        video_id: video_path
+    missing = [
+        video_id
         for video_id, video_path in get_video_paths().items()
         if video_path and not Path(video_path).is_file()
-    }
+    ]
+    return remove_videos(missing, index_dir)
+
+
+def remove_videos(video_ids, index_dir: str | Path = "data/index") -> list[str]:
+    """
+    Delete the embeddings, metadata, and detections of the given videos.
+    The source video files are left on disk.
+    video_ids: ids of the videos to remove
+    index_dir: directory containing the FAISS index
+    Returns the paths of the removed videos.
+    """
+    paths = get_video_paths()
+    removed = {video_id: paths[video_id] for video_id in video_ids if video_id in paths}
     if not removed:
         return []
 

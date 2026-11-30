@@ -101,6 +101,7 @@ def group_matching_frames(
             clips.append({
                 "video_id": video_id,
                 "video_filename": first_record["video_filename"],
+                "video_path": first_record.get("video_path"),
                 "start_sec": start_sec,
                 "end_sec": end_sec,
                 "score": sum(group_scores) / len(group_scores),
