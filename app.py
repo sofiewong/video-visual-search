@@ -449,7 +449,7 @@ st.markdown(f"""<style>
     transition: none !important;
   }}
   [data-testid="stSidebar"] :is(.sidebar-name, .sidebar-section, p) {{ white-space: nowrap; overflow: hidden; }}
-  .sidebar-name {{ font-size: 22px; font-weight: 600; margin: 0 0 4px 10px; }}
+  .sidebar-name {{ font-size: 22px; font-weight: 600; margin: 0 0 20px 10px; }}
   .sidebar-section {{ font-size: 13px; font-weight: 600; margin: 12px 0 -4px 10px; }}
   /* page links: left aligned, small text, rounded highlight on hover */
   [data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"] {{
