@@ -159,7 +159,7 @@ To rebuild everything from scratch (for example, to re-sample with a different `
 
 ## Search
 
-Encode a natural-language query with the CLIP text encoder and retrieve the best-matching videos and the clips within them:
+Encode a natural-language query with the CLIP text encoder and retrieve the best-matching videos all related clips:
 
 ```bash
 python -m src.main search --query "a person riding a bicycle" --index-dir data/index --top-k 5
