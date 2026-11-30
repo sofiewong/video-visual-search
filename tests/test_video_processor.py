@@ -18,6 +18,7 @@ from src.video_processor import (
     process_video,
     resolve_video_targets,
     sample_frame_indices,
+    sampling_interval,
     validate_video,
 )
 from tests.helpers import write_synthetic_video
@@ -153,7 +154,7 @@ def test_extract_frames_records_match_samples(tmp_path: Path) -> None:
     path = tmp_path / "sample.mp4"
     write_synthetic_video(path, fps=10.0, frame_count=25)
     video = validate_video(path)
-    records = extract_frames(video, tmp_path / "frames", interval_sec=1.0)
+    records = extract_frames(video, tmp_path / "frames", interval_sec=1.0, min_samples=1)
 
     assert [r.frame_number for r in records] == [0, 10, 20]
     assert [r.timestamp_sec for r in records] == pytest.approx([0.0, 1.0, 2.0])
@@ -224,3 +225,29 @@ def test_resolve_video_targets_lists_and_skips(tmp_path: Path) -> None:
     videos, skipped = resolve_video_targets(input_dir)
     assert videos == [video]
     assert skipped == ["notes.txt: skipped unsupported format '.txt'"]
+
+
+# short videos are sampled more densely
+
+def test_sampling_interval_keeps_interval_for_long_videos() -> None:
+    assert sampling_interval(60.0, 2.0, min_samples=5) == 2.0
+
+
+def test_sampling_interval_shrinks_for_short_videos() -> None:
+    assert sampling_interval(3.0, 2.0, min_samples=5) == pytest.approx(0.75)
+    assert sampling_interval(0.0, 2.0, min_samples=5) == 2.0
+
+
+def test_sample_frame_indices_gives_short_video_min_samples() -> None:
+    # 3 s at 10 fps: every 2 s gives 2 frames, min_samples=5 gives 5
+    assert sample_frame_indices(fps=10.0, frame_count=31, interval_sec=2.0) == [0, 20]
+    assert sample_frame_indices(fps=10.0, frame_count=31, interval_sec=2.0, min_samples=5) == [0, 8, 15, 22, 30]
+
+
+def test_extract_frames_short_video_stores_its_interval(tmp_path: Path) -> None:
+    path = tmp_path / "short.mp4"
+    write_synthetic_video(path, fps=10.0, frame_count=21)
+    records = extract_frames(validate_video(path), tmp_path / "frames", interval_sec=2.0)
+
+    assert len(records) == 5
+    assert [r.interval_sec for r in records] == pytest.approx([0.5] * 5)

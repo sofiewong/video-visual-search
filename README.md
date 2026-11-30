@@ -67,7 +67,7 @@ Arguments:
 | --- | --- | --- |
 | `--input-dir` | `data/videos` | Directory of videos when `--video` is not set |
 | `--output-dir` | `data/processed` | Directory for `frames/` |
-| `--interval` | `2` | Seconds between sampled frames (must be > 0) |
+| `--interval` | `2` | Seconds between sampled frames (must be > 0). Videos too short to give 5 frames at this interval are sampled more often so they get 5 (`MIN_SAMPLES_PER_VIDEO` in `src/video_processor.py`). |
 | `--video` | unset | Optional path to one video file |
 
 The CLI prints per-video progress and a summary of processed, skipped, and failed videos. Unreadable or corrupted videos are skipped; other videos still process.
@@ -111,7 +111,7 @@ Each frame row stores these fields:
 | `duration_sec` | Source video length in seconds |
 | `fps` | Original frame rate |
 | `width`, `height` | Original resolution |
-| `interval_sec` | Sampling interval used for this run |
+| `interval_sec` | Sampling interval used for this video (shorter than `--interval` for short videos) |
 
 ## CLIP embeddings and FAISS index
 
@@ -167,7 +167,7 @@ python -m src.main search --query "a person riding a bicycle" --index-dir data/i
 
 If `--query` is omitted, the CLI prompts for text. `--top-k` is the number of videos to return.
 
-Every indexed frame is scored against the query. Frames that pass the match cutoff (below) are grouped into clips within each video: matching frames up to 4 seconds apart join the same clip, so one missed frame does not split it. Clips need at least 2 matching frames, and a clip's score is the average score of its frames. Videos are ranked by their best clip, and each video lists all its clips in time order.
+Every indexed frame is scored against the query. Frames that pass the match cutoff (below) are grouped into clips within each video (see [Clip grouping](#clip-grouping)). Videos are ranked by their best clip, and each video lists all its clips in time order.
 
 ```
 Top 1 videos for "a person riding a bicycle":
@@ -220,6 +220,20 @@ Query words are matched to classes by name, plural, and a short synonym list (`C
 
 The YOLO score is a bonus, not a filter, because YOLO misses small or hidden objects that CLIP still matches. The weight is small because CLIP scores span only about 0.15–0.35: a large bonus lifts frames into the match margin on the detection alone, which lowers F1 (see the evaluation). Matched classes are listed under each video in the CLI output. In code, `search_query(..., yolo_weight=0)` searches with CLIP alone.
 
+### Clip grouping
+
+Matching frames are turned into clips separately for each video (`group_matching_frames` in `src/clip_grouping.py`):
+
+1. **Keep the matching frames.** Frames scoring at least the video's match cutoff are kept, in time order.
+2. **Join nearby frames.** A frame joins the current clip when it is at most one sampling interval plus `merge_gap_sec` (2 s) after the previous matching frame. With the default 2 s sampling that is 4 s, so a single missed frame in the middle of a scene does not split it into two clips. A longer gap starts a new clip.
+3. **Drop clips that are too small.** A clip needs at least 2 matching frames (`min_frames`), so one stray frame in a long video is not returned. Short videos need fewer: one matching frame per three sampled frames, at least 1. A video with fewer than 6 sampled frames can therefore match on a single frame.
+4. **Set the start and end.** Each clip runs from half a sampling interval before its first frame to half an interval after its last, clamped to the video's length. A frame stands for the time around it, so 4 matching frames sampled 2 s apart (11 s to 17 s) make the clip 10–18 s.
+5. **Score the clip.** A clip's score is the average score of its frames, and its peak is its best frame.
+
+The sampling interval is read from each video's frame records. It is 2 s by default, but shorter for videos too short to give 5 frames at 2 s (see `--interval` under [Extract frames](#extract-frames)), so steps 2 and 4 stay accurate for short videos.
+
+Example: a 30 s video sampled every 2 s whose frames at 4, 6, 10, and 24 s match. Frames 4, 6, and 10 s join one clip (gaps of 2 s and 4 s), giving 3–11 s. The frame at 24 s is alone, and the video has 15 frames, so it needs 2 matching frames and is dropped.
+
 Search reads the index without changing it. If a video was deleted from disk, run `index` to drop it from search results.
 
 You can also run the modules directly:
@@ -242,7 +256,7 @@ The sidebar on the left switches between four pages:
 - **Home** (the first page): a **Start Searching** button that opens the Search page, the number of indexed videos and frames, and the most recently added videos.
 - **Search:** type a query and choose how many videos to show. Each matching video gets a player whose time bar highlights its matched clips in green. It starts at the first clip, and **Next clip** at the bottom right of the video jumps to the next one (after the last, back to the first). Click a highlighted block to jump to that clip (hover over it for its times and score), or anywhere else on the bar to seek. The player is plain HTML5 in `PLAYER_HTML` in `app.py`, and the video is streamed by Streamlit the same way `st.video` streams files.
 - **Add videos:** upload `.mp4`, `.avi`, or `.mov` files and click **Index**. Uploads are saved to `data/videos/`, then frames are extracted, encoded with CLIP, and detected with YOLO, the same as `extract` followed by `index`.
-- **Library:** every indexed video (including ones indexed from the command line) in a grid of thumbnails with its frame count. Clicking a thumbnail (it has a play icon on top) opens the video in a large pop-up player; this works the same on the Home page. The **✕** at the top right of a video's card asks for confirmation, then removes its embeddings, frame metadata, and YOLO detections from the index. The video file stays on disk unless you also tick **Also delete the video file**, which only deletes files in `data/videos/`.
+- **Library:** every indexed video (including ones indexed from the command line) in a grid of thumbnails with its frame count. Clicking a thumbnail (it has a play icon on top) opens the video in a large pop-up player; this works the same on the Home page. The **✕** at the top right of a video's card asks for confirmation, then removes its embeddings, frame metadata, and YOLO detections from the index and deletes the video file. Deleted videos cannot be restored. Only files in `data/videos/` are deleted; a video indexed from another folder is removed from the index but its file is left in place.
 
 It uses the same `data/` folders as the command line, so videos indexed in either place are searchable in both. CLIP and YOLO are loaded once, when first needed. Uploads are limited to 200 MB per file by default; raise it with `streamlit run app.py --server.maxUploadSize 1000` (in MB). Browsers play `.mp4` (H.264) reliably, but may not play `.avi` or some `.mov` files, which can still be indexed and searched.
 

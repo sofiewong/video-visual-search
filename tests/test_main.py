@@ -32,6 +32,7 @@ def fake_encoders(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def videos_dir(tmp_path: Path) -> Path:
+    # a 6 s video: short, so it is sampled 5 times instead of every 2 s
     directory = tmp_path / "videos"
     write_synthetic_video(directory / "one.mp4", fps=10.0, frame_count=60)
     return directory
@@ -125,15 +126,15 @@ def test_run_extract_writes_frames_and_metadata(tmp_path: Path, videos_dir: Path
     (videos_dir / "notes.txt").write_text("x", encoding="utf-8")
     args = parse_args(["extract", "--input-dir", str(videos_dir), "--output-dir", str(out), "--interval", "2"])
     assert run_extract(args) == 0
-    assert len(frame_files(out)) == 3
-    assert frame_row_count() == 3
+    assert len(frame_files(out)) == 5
+    assert frame_row_count() == 5
 
 
 def test_run_extract_single_video(tmp_path: Path, videos_dir: Path) -> None:
     out = tmp_path / "out"
     args = parse_args(["extract", "--video", str(videos_dir / "one.mp4"), "--output-dir", str(out)])
     assert run_extract(args) == 0
-    assert frame_row_count() == 3
+    assert frame_row_count() == 5
 
 
 def test_run_extract_skips_already_extracted(tmp_path: Path, videos_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -149,7 +150,7 @@ def test_run_extract_skips_already_extracted(tmp_path: Path, videos_dir: Path, c
     assert "Already extracted: 1" in output
     assert "Frames extracted: 0" in output
     assert {path: path.stat().st_mtime_ns for path in frame_files(out)} == before
-    assert frame_row_count() == 3
+    assert frame_row_count() == 5
 
 
 def test_run_extract_reextracts_when_frames_missing(tmp_path: Path, videos_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -160,9 +161,9 @@ def test_run_extract_reextracts_when_frames_missing(tmp_path: Path, videos_dir: 
     capsys.readouterr()
 
     assert run_extract(args) == 0
-    assert "Frames extracted: 3" in capsys.readouterr().out
-    assert len(frame_files(out)) == 3
-    assert frame_row_count() == 3
+    assert "Frames extracted: 5" in capsys.readouterr().out
+    assert len(frame_files(out)) == 5
+    assert frame_row_count() == 5
 
 
 def test_run_extract_only_extracts_new_videos(tmp_path: Path, videos_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -176,7 +177,7 @@ def test_run_extract_only_extracts_new_videos(tmp_path: Path, videos_dir: Path, 
     output = capsys.readouterr().out
     assert "Videos processed: 1" in output
     assert "Already extracted: 1" in output
-    assert frame_row_count() == 6
+    assert frame_row_count() == 10
 
 
 def test_run_extract_no_videos(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -265,7 +266,7 @@ def test_main_end_to_end(tmp_path: Path, videos_dir: Path, capsys: pytest.Captur
     assert main(["search", "-q", "a bicycle", "--index-dir", index]) == 0
     output = capsys.readouterr().out
     assert "one.mp4" in output
-    assert "clip=00:00:00–00:00:05" in output
+    assert "clip=00:00:00–00:00:06" in output
 
 
 def test_main_reextracting_indexed_video_keeps_search_working(tmp_path: Path, videos_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -279,7 +280,7 @@ def test_main_reextracting_indexed_video_keeps_search_working(tmp_path: Path, vi
     assert "Skipped: already indexed" in output
     assert "Already indexed:  1" in output
     assert frame_files(tmp_path / "out") == []
-    assert frame_row_count() == 3
+    assert frame_row_count() == 5
 
     assert main(["search", "-q", "a bicycle", "--index-dir", index]) == 0
     assert "one.mp4" in capsys.readouterr().out

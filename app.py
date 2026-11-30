@@ -91,15 +91,14 @@ def indexed_videos() -> dict[str, Path]:
     return dict(sorted(videos.items(), key=lambda item: item[1].name.lower()))
 
 
-def delete_videos(video_ids: list[str], delete_files: bool) -> None:
-    """Remove videos from the index, and their files from VIDEOS_DIR if asked."""
+def delete_videos(video_ids: list[str]) -> None:
+    """Remove videos from the index and delete their files from VIDEOS_DIR."""
     removed = remove_videos(video_ids, INDEX_DIR)
-    if delete_files:
-        uploads_dir = VIDEOS_DIR.resolve()
-        for path in map(Path, removed):
-            #only delete files in the upload folder, never elsewhere on disk
-            if path.resolve().parent == uploads_dir:
-                path.unlink(missing_ok=True)
+    uploads_dir = VIDEOS_DIR.resolve()
+    for path in map(Path, removed):
+        #only delete files in the video folder, never elsewhere on disk
+        if path.resolve().parent == uploads_dir:
+            path.unlink(missing_ok=True)
     #results may point at the removed videos
     st.session_state.pop("results", None)
 
@@ -185,12 +184,12 @@ def play_video(path: Path) -> None:
 
 @st.dialog("Delete video")
 def confirm_delete(video_id: str, path: Path) -> None:
-    """Pop-up window asking before a video is removed from the index."""
-    st.write(f"Remove **{path.name}** from the index?")
-    delete_file = st.checkbox(f"Also delete the video file from {VIDEOS_DIR.as_posix()}/")
+    """Pop-up window asking before a video is deleted."""
+    st.write(f"Delete **{path.name}**?")
+    st.caption("Deleted videos cannot be restored.")
     left, right = st.columns(2)
     if left.button("Delete", type="primary", width="stretch"):
-        delete_videos([video_id], delete_file)
+        delete_videos([video_id])
         st.rerun()
     if right.button("Cancel", width="stretch"):
         st.rerun()

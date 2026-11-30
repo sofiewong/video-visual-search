@@ -58,9 +58,32 @@ def test_large_gap_splits_clips() -> None:
 
 
 def test_groups_below_min_frames_are_dropped() -> None:
-    records = [frame("a", 0), frame("a", 20)]
-    assert group_matching_frames(records, [0.9, 0.9]) == []
-    assert len(group_matching_frames(records, [0.9, 0.9], min_frames=1)) == 2
+    # a long video (6+ frames) still needs 2 matching frames per clip
+    records = [frame("a", t) for t in range(0, 40, 2)]
+    scores = [0.9 if t in (0, 20) else 0.1 for t in range(0, 40, 2)]
+    assert group_matching_frames(records, scores) == []
+    assert len(group_matching_frames(records, scores, min_frames=1)) == 2
+
+
+def test_short_video_matches_on_one_frame() -> None:
+    # 5 frames: too few to require 2 matching frames
+    records = [frame("a", t, duration=4.0) for t in (0, 1, 2, 3, 4)]
+    clips = group_matching_frames(records, [0.1, 0.1, 0.9, 0.1, 0.1])
+    assert len(clips) == 1
+    assert clips[0]["matched_frames"] == 1
+
+
+def test_single_frame_video_can_match() -> None:
+    clips = group_matching_frames([frame("a", 0, duration=1.0)], [0.9])
+    assert len(clips) == 1
+
+
+def test_clip_padding_uses_the_videos_own_interval() -> None:
+    records = [dict(frame("a", t, duration=4.0), interval_sec=1.0) for t in (0, 1, 2, 3, 4)]
+    clips = group_matching_frames(records, [0.1, 0.9, 0.9, 0.1, 0.1])
+    # padded by half of 1 s, not half of the default 2 s
+    assert clips[0]["start_sec"] == pytest.approx(0.5)
+    assert clips[0]["end_sec"] == pytest.approx(2.5)
 
 
 def test_end_is_clamped_to_duration() -> None:

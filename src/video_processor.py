@@ -79,8 +79,27 @@ def frame_number_to_timestamp(frame_number: int, fps: float) -> float:
     return frame_number / fps
 
 
-def sample_frame_indices(fps: float, frame_count: int, interval_sec: float) -> list[int]:
-    """Return frame indices sampled every `interval_sec` seconds"""
+# Short videos are sampled more densely so they get at least this many frames
+MIN_SAMPLES_PER_VIDEO = 5
+
+
+def sampling_interval(duration_sec: float, interval_sec: float, min_samples: int = 1) -> float:
+    """
+    Seconds between sampled frames: interval_sec, or less for a video too
+    short to give min_samples frames at interval_sec.
+    """
+    if min_samples > 1 and duration_sec > 0:
+        return min(interval_sec, duration_sec / (min_samples - 1))
+    return interval_sec
+
+
+def sample_frame_indices(
+    fps: float, frame_count: int, interval_sec: float, min_samples: int = 1
+) -> list[int]:
+    """
+    Return frame indices sampled every `interval_sec` seconds, or more often
+    when that would give fewer than `min_samples` frames
+    """
     if fps <= 0:
         raise ValueError(f"fps must be positive, got {fps}")
     if frame_count <= 0:
@@ -91,6 +110,7 @@ def sample_frame_indices(fps: float, frame_count: int, interval_sec: float) -> l
     indices: list[int] = []
     timestamp = 0.0
     duration = (frame_count - 1) / fps
+    interval_sec = sampling_interval(duration, interval_sec, min_samples)
     while timestamp <= duration + 1e-9:
         #append frame index (timestamp*fps)
         frame_number = int(round(timestamp * fps))
@@ -159,6 +179,7 @@ def extract_frames(
     video: VideoInfo,
     frames_dir: Path,
     interval_sec: float,
+    min_samples: int = MIN_SAMPLES_PER_VIDEO,
 ) -> list[FrameRecord]:
     """
     Extract sampled frames sequentially and return metadata records
@@ -166,10 +187,13 @@ def extract_frames(
     `video`: metadata of video; 
     `frame_dir`: path to output frame image; 
     `interval_sec`: sampling frequency; 
+    `min_samples`: fewest frames to take, sampling short videos more often
     """
 
     #assign indices for sampled frames
-    indices = sample_frame_indices(video.fps, video.frame_count, interval_sec)
+    indices = sample_frame_indices(video.fps, video.frame_count, interval_sec, min_samples)
+    #the interval actually used, which is shorter for short videos
+    interval_sec = sampling_interval((video.frame_count - 1) / video.fps, interval_sec, min_samples)
     #use set for faster lookup
     wanted = set(indices)
     records: list[FrameRecord] = []

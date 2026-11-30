@@ -2,6 +2,14 @@
 from collections import defaultdict
 
 
+def video_min_frames(num_frames: int, min_frames: int) -> int:
+    """
+    Matching frames a clip needs in a video with num_frames sampled frames:
+    min_frames, but fewer for short videos (one per three frames, at least 1).
+    """
+    return max(1, min(min_frames, num_frames // 3))
+
+
 def group_matching_frames(
     records: list[dict],
     scores,
@@ -17,9 +25,12 @@ def group_matching_frames(
     scores: CLIP text-image similarity scores in the same order
     threshold: minimum similarity score for a frame to match, either one
         value or a dict of one value per video_id
-    sample_interval_sec: interval between sampled frames
+    sample_interval_sec: interval between sampled frames, used for videos
+        whose records do not store their own interval_sec
     merge_gap_sec: maximum gap between ranges that will be merged
-    min_frames: minimum number of matching frames in a result
+    min_frames: minimum number of matching frames in a result. A short video
+        (fewer than 3 * min_frames sampled frames) needs fewer, down to 1, so
+        a video with only a few frames can still match.
     """
     if len(records) != len(scores):
         raise ValueError("Each frame must have exactly one similarity score.")
@@ -37,6 +48,11 @@ def group_matching_frames(
     for video_id, frames in videos.items():
         #process frames in chronological order
         frames.sort(key=lambda item: float(item[0]["timestamp_sec"]))
+
+        #this video's sampling interval (shorter for short videos)
+        interval = float(frames[0][0].get("interval_sec") or sample_interval_sec)
+        #matching frames a clip needs in this video
+        needed = video_min_frames(len(frames), min_frames)
 
         #find matched frames
         cutoff = threshold[video_id] if isinstance(threshold, dict) else threshold
@@ -64,7 +80,7 @@ def group_matching_frames(
             )
 
             #add frame if time gap is within the maximum time gap (<=one frame in between)
-            if 0 <= time_gap <= sample_interval_sec + merge_gap_sec:
+            if 0 <= time_gap <= interval + merge_gap_sec:
                 current_group.append(item)
             else:
                 groups.append(current_group)
@@ -75,7 +91,7 @@ def group_matching_frames(
 
         #convert groups of frames into clip ranges
         for group in groups:
-            if len(group) < min_frames:
+            if len(group) < needed:
                 continue
 
             first_record = group[0][0]
@@ -87,13 +103,13 @@ def group_matching_frames(
             start_sec = max(
                 0.0,
                 float(first_record["timestamp_sec"])
-                - sample_interval_sec / 2,
+                - interval / 2,
             )
 
             end_sec = min(
                 duration,
                 float(last_record["timestamp_sec"])
-                + sample_interval_sec / 2,
+                + interval / 2,
             )
 
             group_scores = [score for _, score in group]
