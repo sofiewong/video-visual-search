@@ -109,3 +109,8 @@ def test_threshold_per_video() -> None:
     records = [asdict(make_record(v, n * 60, timestamp=n * 2.0)) for v in "ab" for n in range(2)]
     clips = group_matching_frames(records, [0.5, 0.5, 0.3, 0.3], threshold={"a": 0.6, "b": 0.2})
     assert [clip["video_id"] for clip in clips] == ["b"]
+
+
+def test_clips_carry_the_video_duration() -> None:
+    records = [frame("a", 0, duration=30.0), frame("a", 2, duration=30.0)]
+    assert group_matching_frames(records, [0.5, 0.5])[0]["duration_sec"] == 30.0

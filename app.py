@@ -56,6 +56,8 @@ HOME_SHADOW = "0 4px 14px rgba(0, 0, 0, 0.55)"
 PAGE_FONT_SIZE = 17
 # Width of the pop-up video player in pixels ("large" is up to 1280)
 PLAYER_DIALOG_WIDTH = 1000
+# Height of the video in the search result pop-up, in pixels
+DIALOG_PLAYER_HEIGHT = 480
 # Videos per row in the Library grid
 GRID_COLUMNS = 3
 
@@ -186,7 +188,7 @@ def play_video(path: Path) -> None:
 def confirm_delete(video_id: str, path: Path) -> None:
     """Pop-up window asking before a video is deleted."""
     st.write(f"Delete **{path.name}**?")
-    st.caption("Deleted videos cannot be restored.")
+    st.caption("Deleted videos cannot be restored")
     left, right = st.columns(2)
     if left.button("Delete", type="primary", width="stretch"):
         delete_videos([video_id])
@@ -204,7 +206,7 @@ TEXT_ON_HIGHLIGHT = "#3a3d42"
 PLAYER_HTML = """
 <style>
   body { margin: 0; font-family: sans-serif; color: #fafafa; }
-  .player { max-width: 720px; }
+  .player { max-width: __MAX_WIDTH__; }
   video { width: 100%; height: __HEIGHT__px; background: #000; display: block; cursor: pointer; }
   .controls { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
   button { background: none; border: none; color: #fafafa; font-size: 18px; cursor: pointer; padding: 0 4px; }
@@ -300,7 +302,8 @@ def media_url(path: Path, key: str) -> str | None:
     return runtime.get_instance().media_file_mgr.add(str(path), mimetype, key)
 
 
-def clip_player(path: Path, clips: list[dict], key: str) -> None:
+def clip_player(path: Path, clips: list[dict], key: str,
+                height: int = PLAYER_HEIGHT, max_width: str = "720px") -> None:
     """Video player whose time bar highlights the matched clips."""
     url = media_url(path, key)
     if url is None:
@@ -310,12 +313,40 @@ def clip_player(path: Path, clips: list[dict], key: str) -> None:
     data = [{"start": c["start_sec"], "end": c["end_sec"], "score": c["score"]}
             for c in sorted(clips, key=lambda c: c["start_sec"])]
     html = (PLAYER_HTML
-            .replace("__HEIGHT__", str(PLAYER_HEIGHT))
+            .replace("__HEIGHT__", str(height))
+            .replace("__MAX_WIDTH__", max_width)
             .replace("__COLOR__", HIGHLIGHT_COLOR)
             .replace("__TEXT_ON_COLOR__", TEXT_ON_HIGHLIGHT)
             .replace("__URL__", url)
             .replace("__CLIPS__", json.dumps(data)))
-    st.iframe(html, height=PLAYER_HEIGHT + 50)
+    st.iframe(html, height=height + 50)
+
+
+@st.dialog("Video", width=PLAYER_DIALOG_WIDTH)
+def play_clips(path: Path, clips: list[dict]) -> None:
+    """Pop-up window with a large player whose time bar highlights the matched clips."""
+    st.subheader(path.name)
+    clip_player(path, clips, key="search_dialog_player", height=DIALOG_PLAYER_HEIGHT, max_width="100%")
+
+
+def clip_time(clip: dict) -> str:
+    """A clip's start and end as m:ss - m:ss."""
+    def fmt(t: float) -> str:
+        return f"{int(t) // 60}:{int(t) % 60:02d}"
+    return f"{fmt(clip['start_sec'])} - {fmt(clip['end_sec'])}"
+
+
+def clip_bar_html(clips: list[dict]) -> str:
+    """A thin time bar for a card, with the matched clips highlighted (hover for times)."""
+    duration = max(float(clips[0].get("duration_sec") or 0), max(c["end_sec"] for c in clips))
+    blocks = ""
+    if duration > 0:
+        for c in clips:
+            left = 100 * c["start_sec"] / duration
+            width = max(1.0, 100 * (c["end_sec"] - c["start_sec"]) / duration)
+            blocks += (f'<div class="clip" title="{clip_time(c)}" '
+                       f'style="left: {left:.2f}%; width: {width:.2f}%"></div>')
+    return f'<div class="clip-bar">{blocks}</div>'
 
 
 def thumb_key(video_id: str) -> str:
@@ -323,8 +354,14 @@ def thumb_key(video_id: str) -> str:
     return "thumb_" + re.sub(r"[^A-Za-z0-9_-]", "_", video_id)
 
 
-def video_card(video_id: str, path: Path, frames: int, deletable: bool = True) -> None:
-    """A bordered card: name (with an x to delete), a thumbnail that plays the video when clicked, and the frame count."""
+def video_card(video_id: str, path: Path, caption: str, deletable: bool = True,
+               clips: list[dict] | None = None) -> None:
+    """
+    A bordered card: name (with an x to delete), a thumbnail that opens the
+    video in a pop-up when clicked, and a caption. With clips (search
+    results), a time bar under the thumbnail highlights them, and the pop-up
+    player highlights them too.
+    """
     with st.container(border=True):
         #top row: file name, and an x button at the right to delete the video
         name, close = st.columns([5, 1], vertical_alignment="center")
@@ -338,12 +375,18 @@ def video_card(video_id: str, path: Path, frames: int, deletable: bool = True) -
             st.warning("Video file not found")
         elif st.button("Play", key=thumb_key(video_id), icon=":material/play_arrow:", type="tertiary",
                        width="stretch", help=f"Play {path.name}"):
-            play_video(path)
-        st.caption(f"{frames} frames")
+            if clips:
+                play_clips(path, clips)
+            else:
+                play_video(path)
+        if clips:
+            st.markdown(clip_bar_html(clips), unsafe_allow_html=True)
+        st.caption(caption)
 
 
-def video_grid(videos: dict[str, Path], frames: dict[str, int], deletable: bool = True) -> None:
-    """Cards in rows of GRID_COLUMNS."""
+def video_grid(videos: dict[str, Path], captions: dict[str, str], deletable: bool = True,
+               clips: dict[str, list[dict]] | None = None) -> None:
+    """Cards in rows of GRID_COLUMNS. clips: matched clips per video, for search results."""
     #each thumbnail button's background image, in one style block
     rules = []
     for video_id, path in videos.items():
@@ -356,7 +399,8 @@ def video_grid(videos: dict[str, Path], frames: dict[str, int], deletable: bool 
     for row in range(0, len(items), GRID_COLUMNS):
         for column, (video_id, path) in zip(st.columns(GRID_COLUMNS), items[row:row + GRID_COLUMNS]):
             with column:
-                video_card(video_id, path, frames.get(video_id, 0), deletable)
+                video_card(video_id, path, captions.get(video_id, ""), deletable,
+                           (clips or {}).get(video_id))
 
 
 # --- page -----------------------------------------------------------------------------
@@ -414,6 +458,9 @@ st.markdown(f"""<style>
   [class*="st-key-thumb_"] button:hover [data-testid="stIconMaterial"] {{
     background: {HIGHLIGHT_COLOR}; color: {TEXT_ON_HIGHLIGHT}; transform: scale(1.1);
   }}
+  /* time bar under a search result's thumbnail: matched clips highlighted */
+  .clip-bar {{ position: relative; height: 8px; margin: 2px 0 4px; border-radius: 4px; background: #3a3d45; }}
+  .clip-bar .clip {{ position: absolute; top: 0; height: 100%; border-radius: 4px; background: {HIGHLIGHT_COLOR}; }}
   /* the Home page counts: slightly lighter than the page */
   [data-testid="stMetric"] {{ background-color: {METRIC_BACKGROUND}; box-shadow: {HOME_SHADOW}; }}
   /* stained glass: each count box is a pane of tinted, frosted glass with a
@@ -549,7 +596,7 @@ if page == "Home":
         st.subheader("Recently added")
         recent = [v for v in info if v in videos][:GRID_COLUMNS]
         video_grid({v: videos[v] for v in recent},
-                   {v: info[v]["frame_count"] for v in recent}, deletable=False)
+                   {v: f"{info[v]['frame_count']} frames" for v in recent}, deletable=False)
         if len(videos) > len(recent) and st.button("See all videos", type="tertiary"):
             go_to("Library")
 
@@ -584,18 +631,16 @@ elif page == "Search":
         st.header("Search Results")
         if not results:
             st.info(f'No matches for "{st.session_state.query}".')
-        for n, video in enumerate(results):
-            st.subheader(f"{n + 1}. {video['video_filename']}")
-            st.caption(f"{len(video['clips'])} matching clip(s) · best score {video['score']:.3f}"
-                       + (f" · YOLO objects: {', '.join(video['objects'])}" if video["objects"] else ""))
-
-            # matched clips are highlighted on the player's time bar
-            path = video.get("video_path")
-            if path and Path(path).is_file():
-                clip_player(Path(path), video["clips"], key=f"search_player.{n}")
-            else:
-                st.warning(f"Video file not found: {path}")
-            st.divider()
+        # the same cards as the Library, best match first, with the matched
+        # clips highlighted on a time bar under each thumbnail
+        video_grid(
+            {v["video_id"]: Path(v.get("video_path") or v["video_filename"]) for v in results},
+            {v["video_id"]: f"{len(v['clips'])} matching clip(s) · best score {v['score']:.3f}"
+                            + (f" · YOLO: {', '.join(v['objects'])}" if v["objects"] else "")
+             for v in results},
+            deletable=False,
+            clips={v["video_id"]: v["clips"] for v in results},
+        )
 
 
 # Add videos: upload and index
@@ -619,4 +664,4 @@ elif page == "Library":
         st.caption("No videos indexed yet.")
     else:
         info = database.get_indexed_video_info()
-        video_grid(videos, {v: i["frame_count"] for v, i in info.items()})
+        video_grid(videos, {v: f"{i['frame_count']} frames" for v, i in info.items()})
