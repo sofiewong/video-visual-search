@@ -1,6 +1,6 @@
 # Visual Search for Videos
 
-Video visual search system to perform Natural-language search over video content.
+Video visual search system to perform Natural-language search over video content. The program can be run from bash or with Streamlit GUI.
 
 The pipeline has three steps:
 
@@ -159,7 +159,7 @@ To rebuild everything from scratch (for example, to re-sample with a different `
 
 ## Search
 
-Encode a natural-language query with the CLIP text encoder and retrieve the best-matching videos all related clips:
+Encode a natural-language query with the CLIP text encoder and retrieve the best-matching videos and all related clips:
 
 ```bash
 python -m src.main search --query "a person riding a bicycle" --index-dir data/index --top-k 5
@@ -180,14 +180,14 @@ Top 1 videos for "a person riding a bicycle":
 
 ### Prompt templates
 
-The query is not encoded on its own. It is placed in five caption templates, and the normalized mean of their CLIP embeddings is the query vector (`PROMPT_TEMPLATES` in `src/search.py`):
+The query is placed in one of the five caption templates and encoded into CLIP embeddings (`PROMPT_TEMPLATES` in `src/search.py`):
 
 ```
 a photo of {query}.            a video frame of {query}.        a blurry photo of {query}.
 a first-person photo of {query}.                                a low resolution photo of {query}.
 ```
 
-CLIP was trained on image captions, so a caption-like query matches better than bare keywords, and the last three templates describe how frames of real videos often look. In the evaluation this mostly helps short or vague queries: average precision for "women" rose from 0.14 to 0.41 and for "exterior of WorkBC building" from 0.27 to 0.50.
+CLIP was trained on image captions, so a caption-like query matches better than bare keywords. Evaluation shows this helps with short or vague queries: average precision for "women" rose from 0.14 to 0.41 and for "exterior of WorkBC building" from 0.27 to 0.50.
 
 ### Match cutoff
 
@@ -197,7 +197,7 @@ A frame matches when its score is **within `MATCH_MARGIN` (`0.045`) of the best 
 cutoff(video) = max(SCORE_FLOOR, best frame score in the video - MATCH_MARGIN)
 ```
 
-CLIP scores sit on a different scale for every query, so one fixed threshold lets dozens of frames through for some queries and almost none for others. For example, "dog drinking from a water fountain" ranked its 2 correct frames first but returned 54 frames at the old fixed threshold. A cutoff relative to the best frame fits each query's scale. The floor keeps a video that does not show the query at all from returning its least-bad frames. Each video gets its own cutoff, so a video where the query only appears briefly still returns its best clip.
+CLIP scores can vary widely with query complexity, so a fixed threshold will let dozens of frames through for some queries and almost none for others. A cutoff relative to the best frame is used as a threshold. The floor ensures no clips will be returned if there are no valid matches. Each video gets its own cutoff, so a video where the query only appears briefly still returns its best clip.
 
 The trade-off is recall on broad queries. A query that matches much of a video, such as "trees" or "construction site", keeps only the frames close to its best one.
 
