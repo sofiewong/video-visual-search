@@ -46,6 +46,10 @@ SIDEBAR_HOVER = "rgba(250, 250, 250, 0.06)"
 SIDEBAR_SELECTED = "rgba(250, 250, 250, 0.10)"
 # Background of the counts on the Home page
 METRIC_BACKGROUND = "rgba(250, 250, 250, 0.05)"
+# Stained-glass tints of the three count boxes (left to right)
+GLASS_TINTS = ["rgba(90, 140, 230, 0.22)", "rgba(160, 110, 220, 0.22)", "rgba(60, 180, 170, 0.22)"]
+# Background of the search box on the Search page
+SEARCH_BOX_BACKGROUND = "rgba(250, 250, 250, 0.04)"
 # Shadow under the count boxes and the Start Searching button
 HOME_SHADOW = "0 4px 14px rgba(0, 0, 0, 0.55)"
 # Text size on the Search and Add videos pages, in pixels
@@ -413,6 +417,29 @@ st.markdown(f"""<style>
   }}
   /* the Home page counts: slightly lighter than the page */
   [data-testid="stMetric"] {{ background-color: {METRIC_BACKGROUND}; box-shadow: {HOME_SHADOW}; }}
+  /* stained glass: each count box is a pane of tinted, frosted glass with a
+     light edge and a highlight along its top */
+  [data-testid="stMetric"] {{
+    position: relative; overflow: hidden;
+    backdrop-filter: blur(14px) saturate(150%);
+    border: 1px solid rgba(255, 255, 255, 0.16) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), {HOME_SHADOW};
+  }}
+  [data-testid="stMetric"]::before {{
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: radial-gradient(120% 90% at 0% 0%, rgba(255, 255, 255, 0.10), transparent 55%);
+  }}
+  [data-testid="stColumn"]:nth-child(1) [data-testid="stMetric"] {{
+    background: linear-gradient(135deg, {GLASS_TINTS[0]}, rgba(255, 255, 255, 0.02));
+  }}
+  [data-testid="stColumn"]:nth-child(2) [data-testid="stMetric"] {{
+    background: linear-gradient(135deg, {GLASS_TINTS[1]}, rgba(255, 255, 255, 0.02));
+  }}
+  [data-testid="stColumn"]:nth-child(3) [data-testid="stMetric"] {{
+    background: linear-gradient(135deg, {GLASS_TINTS[2]}, rgba(255, 255, 255, 0.02));
+  }}
+  /* the search box on the Search page: slightly lighter than the page */
+  [data-testid="stForm"] {{ background-color: {SEARCH_BOX_BACKGROUND}; }}
   /* narrower sidebar (Streamlit's default is about 300px), same colour as
      the page, with a thin line on its right */
   [data-testid="stSidebar"] {{
@@ -530,8 +557,9 @@ if page == "Home":
 
 # Search: search box and results
 elif page == "Search":
+    st.title("Search")
     with st.form("search"):
-        query = st.text_input("Search", placeholder="e.g. a dog drinking from a water fountain")
+        query = st.text_input("Find this moment", placeholder="e.g. a dog drinking from a water fountain")
         top_k = st.slider("Videos to show", 1, 10, 5)
         submitted = st.form_submit_button("Search", type="primary", key="search_button")
 
@@ -551,6 +579,7 @@ elif page == "Search":
     # results are kept in session_state so clicking a clip does not clear them
     results = st.session_state.get("results")
     if results is not None:
+        st.header("Search Results")
         if not results:
             st.info(f'No matches for "{st.session_state.query}".')
         for n, video in enumerate(results):
@@ -569,6 +598,7 @@ elif page == "Search":
 
 # Add videos: upload and index
 elif page == "Add videos":
+    st.title("Add Videos")
     uploads = st.file_uploader(
         "Upload videos",
         type=[ext.lstrip(".") for ext in sorted(SUPPORTED_EXTENSIONS)],
@@ -581,6 +611,7 @@ elif page == "Add videos":
 
 # Library: indexed videos in a grid, a large player on Play, and delete on the x
 elif page == "Library":
+    st.title("Library")
     videos = indexed_videos()
     if not videos:
         st.caption("No videos indexed yet.")
