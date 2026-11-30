@@ -14,7 +14,6 @@ import re
 from pathlib import Path
 
 import streamlit as st
-import streamlit.components.v1 as components
 
 from src import database
 from src.index_builder import (
@@ -313,7 +312,7 @@ def clip_player(path: Path, clips: list[dict], key: str) -> None:
             .replace("__TEXT_ON_COLOR__", TEXT_ON_HIGHLIGHT)
             .replace("__URL__", url)
             .replace("__CLIPS__", json.dumps(data)))
-    components.html(html, height=PLAYER_HEIGHT + 50)
+    st.iframe(html, height=PLAYER_HEIGHT + 50)
 
 
 def thumb_key(video_id: str) -> str:
