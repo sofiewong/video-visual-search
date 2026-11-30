@@ -58,6 +58,13 @@ PAGE_FONT_SIZE = 17
 PLAYER_DIALOG_WIDTH = 1000
 # Height of the video in the search result pop-up, in pixels
 DIALOG_PLAYER_HEIGHT = 480
+# Space above the content of every page
+PAGE_TOP_PADDING = "6.5rem"
+# Height of everything on the Home page except the thumbnails, in pixels: the
+# thumbnails get the rest of the window height so the page fits without scrolling
+HOME_FIXED_HEIGHT = 485
+# Videos a search shows at first, and how many more each Show more click adds
+RESULTS_PER_PAGE = 6
 # Videos per row in the Library grid
 GRID_COLUMNS = 3
 
@@ -412,6 +419,15 @@ st.set_page_config(page_title="Video Visual Search", layout="wide")
 st.markdown(f"""<style>
   [data-testid^="stBaseButton-primary"],
   [data-testid^="stBaseButton-primary"] * {{ color: {TEXT_ON_HIGHLIGHT} !important; font-weight: 700; }}
+  /* blocks that only hold CSS (like this one) take no space, so they don't
+     add gaps that push the page down by different amounts on each page */
+  [data-testid="stMain"] [data-testid="stElementContainer"]:has(style):not(:has(p, h1, h2, h3, img, button, .clip-bar)) {{
+    display: none;
+  }}
+  /* space above every page's content (Streamlit's default is 6rem) */
+  [data-testid="stMainBlockContainer"] {{ padding-top: {PAGE_TOP_PADDING}; }}
+  /* page titles start right at the top padding on every page */
+  [data-testid="stMain"] h1 {{ padding-top: 0; }}
   /* no border on a disabled button, e.g. Index before any video is chosen */
   [data-testid^="stBaseButton-primary"]:disabled {{ border-color: transparent !important; }}
 </style>""", unsafe_allow_html=True)
@@ -573,12 +589,29 @@ with st.sidebar:
 
 # Home: welcome, a button to the Search page, counts, and the most recently added videos
 if page == "Home":
-    st.title("Welcome")
-    st.caption("Find moments in your videos by describing what you are looking for.")
+    # the whole page fits in one window: less padding, a compact header row,
+    # smaller count boxes, and thumbnails that shrink with the window height
+    st.markdown(f"""<style>
+      [data-testid="stMainBlockContainer"] {{ padding-bottom: 0.5rem; }}
+      [data-testid="stMain"] h1 {{ padding: 0; }}
+      [data-testid="stMain"] h3 {{ padding: 0; }}
+      [data-testid="stMetric"] {{ padding: 6px 16px !important; }}
+      [data-testid="stMetricValue"] {{ font-size: 1.75rem; }}
+      [data-testid="stMain"] [data-testid="stVerticalBlock"] {{ gap: 0.75rem; }}
+      [class*="st-key-thumb_"] button {{
+        aspect-ratio: auto; height: clamp(56px, calc(100vh - {HOME_FIXED_HEIGHT}px), 220px);
+      }}
+    </style>""", unsafe_allow_html=True)
 
-    if st.button("Start Searching", key="start_searching", type="primary",
-                 icon=":material/arrow_forward:", icon_position="right"):
-        go_to("Search")
+    # header row: welcome text on the left, Start Searching on the right
+    text, action = st.columns([3, 1], vertical_alignment="center")
+    with text:
+        st.title("Welcome")
+        st.caption("Find moments in your videos by describing what you are looking for.")
+    with action.container(horizontal_alignment="right"):
+        if st.button("Start Searching", key="start_searching", type="primary",
+                     icon=":material/arrow_forward:", icon_position="right"):
+            go_to("Search")
 
     videos = indexed_videos()
     info = database.get_indexed_video_info()
@@ -593,37 +626,47 @@ if page == "Home":
         newest = next((v for v in info if v in videos), None)
         counts[2].metric("Last added", info[newest]["indexed_at"][:10] if newest else "-", border=True)
 
-        st.subheader("Recently added")
         recent = [v for v in info if v in videos][:GRID_COLUMNS]
+        # "Recently added" with a link to the Library on the same row
+        heading, more = st.columns([3, 1], vertical_alignment="center")
+        heading.subheader("Recently added")
+        if len(videos) > len(recent) and more.container(horizontal_alignment="right").button(
+                "See all videos", type="tertiary", icon=":material/arrow_forward:", icon_position="right"):
+            go_to("Library")
         video_grid({v: videos[v] for v in recent},
                    {v: f"{info[v]['frame_count']} frames" for v in recent}, deletable=False)
-        if len(videos) > len(recent) and st.button("See all videos", type="tertiary"):
-            go_to("Library")
 
 
 # Search: search box and results
 elif page == "Search":
     st.title("Search")
     with st.form("search"):
-        query = st.text_input("Find this moment", placeholder="e.g. a dog drinking from a water fountain")
-        # one row: the slider on the left, the Search button on the right
-        left, right = st.columns([3, 1], vertical_alignment="bottom")
-        top_k = left.slider("Videos to show", 1, 10, 5, width=300)
-        submitted = right.container(horizontal_alignment="right").form_submit_button(
-            "Search", type="primary", key="search_button")
+        # one row: the text box, with the Search button right next to it
+        row = st.container(horizontal=True, vertical_alignment="bottom", gap="small")
+        query = row.text_input("Find this moment", placeholder="e.g. a dog drinking from a water fountain")
+        submitted = row.form_submit_button("Search", type="primary", key="search_button")
 
-    if submitted and query.strip():
+    def run_search(text: str, top_k: int) -> None:
+        """
+        Search and keep the first top_k results in session_state. One extra
+        result is asked for, to know whether Show more has anything to add.
+        """
         try:
-            st.session_state.query = query.strip()
-            st.session_state.results = search_query(
-                query.strip(), index_dir=INDEX_DIR, top_k=top_k, encoder=get_encoder()
-            )
+            found = search_query(text, index_dir=INDEX_DIR, top_k=top_k + 1, encoder=get_encoder())
+            st.session_state.query = text
+            st.session_state.top_k = top_k
+            st.session_state.results = found[:top_k]
+            st.session_state.has_more = len(found) > top_k
         except FileNotFoundError:
             st.session_state.results = None
             st.error("No index yet. Add a video first.")
         except (ValueError, RuntimeError) as exc:
             st.session_state.results = None
             st.error(str(exc))
+
+    # a new search shows the first RESULTS_PER_PAGE videos
+    if submitted and query.strip():
+        run_search(query.strip(), RESULTS_PER_PAGE)
 
     # results are kept in session_state so clicking a clip does not clear them
     results = st.session_state.get("results")
@@ -641,6 +684,14 @@ elif page == "Search":
             deletable=False,
             clips={v["video_id"]: v["clips"] for v in results},
         )
+
+        # Show more adds another RESULTS_PER_PAGE videos to the same search,
+        # and only appears when there are more matching videos
+        if results and st.session_state.get("has_more"):
+            with st.container(horizontal_alignment="center"):
+                if st.button("Show more", key="show_more", icon=":material/expand_more:"):
+                    run_search(st.session_state.query, st.session_state.top_k + RESULTS_PER_PAGE)
+                    st.rerun()
 
 
 # Add videos: upload and index
