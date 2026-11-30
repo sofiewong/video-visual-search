@@ -560,8 +560,11 @@ elif page == "Search":
     st.title("Search")
     with st.form("search"):
         query = st.text_input("Find this moment", placeholder="e.g. a dog drinking from a water fountain")
-        top_k = st.slider("Videos to show", 1, 10, 5)
-        submitted = st.form_submit_button("Search", type="primary", key="search_button")
+        # one row: the slider on the left, the Search button on the right
+        left, right = st.columns([3, 1], vertical_alignment="bottom")
+        top_k = left.slider("Videos to show", 1, 10, 5, width=300)
+        submitted = right.container(horizontal_alignment="right").form_submit_button(
+            "Search", type="primary", key="search_button")
 
     if submitted and query.strip():
         try:
