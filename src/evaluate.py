@@ -416,6 +416,33 @@ def temporal_iou(predicted, expected) -> float:
     return intersection / union if union > 0 else 0.0
 
 
+def relevant_spans(video_records: list[dict], timestamps: np.ndarray,
+                   relevant: np.ndarray) -> list[tuple[float, float]]:
+    """
+    Expected time ranges for temporal IoU, built the way search builds clips:
+    each run of consecutive relevant frames, padded by half the sampling
+    interval on both sides and kept inside the video. The annotated ranges
+    themselves are only padded by about 0.5 s, so comparing clips with them
+    would cap a perfect match below an IoU of 1.
+    """
+    if not relevant.any():
+        return []
+    interval = float(video_records[0].get("interval_sec") or SAMPLE_INTERVAL_SEC)
+    duration = float(video_records[0]["duration_sec"])
+    spans = []
+    start = prev = None
+    for i in np.flatnonzero(relevant):
+        if prev is not None and i == prev + 1:
+            prev = i
+            continue
+        if start is not None:
+            spans.append((start, prev))
+        start = prev = i
+    spans.append((start, prev))
+    return [(max(0.0, float(timestamps[a]) - interval / 2),
+             min(duration, float(timestamps[b]) + interval / 2)) for a, b in spans]
+
+
 def evaluate(eval_dir: Path, videos: list[dict], encoder,
              yolo_weight: float = YOLO_WEIGHT) -> dict:
     """
@@ -551,7 +578,8 @@ def evaluate(eval_dir: Path, videos: list[dict], encoder,
                 "clip_ap": average_precision(clip_scores, relevant),
                 "frames_with_objects": int(np.count_nonzero(object_scores)),
                 "iou": temporal_iou(
-                    [(clip["start_sec"], clip["end_sec"]) for clip in clips], query["ranges"]
+                    [(clip["start_sec"], clip["end_sec"]) for clip in clips],
+                    relevant_spans(video_records, timestamps, relevant),
                 ),
                 "relevant_frames": int(relevant.sum()),
                 "num_frames": len(rows),

@@ -297,7 +297,7 @@ The first run for a sample downloads its video, indexes it, and writes `data/eva
 
 A query with `"ranges": []` is a **control**: something the video never shows, such as "chocolate cake". Search should return nothing for it. Controls are reported separately as pass (no clip returned) or fail. They are left out of precision, recall, F1, and mAP, and are not used for tuning.
 
-Each run prints, for every query of every video, its complexity level, the cutoff search used, and its frame-level precision, recall, F1, average precision, and temporal IoU, next to the F1 and AP of the same query searched with CLIP alone and the YOLO classes it names. Each video gets a macro F1 and mAP line; then come macro averages over all videos, the same scores with one fixed `0.25` cutoff for comparison, and a random baseline.
+Each run prints, for every query of every video, its complexity level, the cutoff search used, and its frame-level precision, recall, F1, average precision, and temporal IoU, next to the F1 and AP of the same query searched with CLIP alone and the YOLO classes it names. Temporal IoU compares the returned clips with the relevant frames grouped into spans the same way search builds clips (each run of consecutive relevant frames, padded by half the sampling interval), so a perfect match scores 1. Comparing against the annotated ranges directly would cap it near 0.83, since they are padded by only 0.5 s. Each video gets a macro F1 and mAP line; then come macro averages over all videos, the same scores with one fixed `0.25` cutoff for comparison, and a random baseline.
 
 It then compares CLIP + YOLO against CLIP alone, over all queries and over the queries that name a COCO object, tries YOLO weights from `0` to `0.15` at the current floor and margin, and shows each complexity level's precision, recall, and F1 at the current settings.
 
@@ -339,7 +339,7 @@ With the current settings (YOLO weight 0.03, floor 0.24, margin 0.045), per vide
 | 1735 (travel vlog) | 0.698 | 0.880 | 0.684 / 0.853 | 4.8 s (1.5 + 2.1 + 1.2) | 43 ms |
 | **All four** | **0.704** | **0.818** | 0.690 / 0.797 | **20.2 s** for 450 frames | **45 ms** |
 
-Macro precision over all four videos is 0.768 and recall 0.751.
+Macro precision over all four videos is 0.768 and recall 0.751. Mean temporal IoU is 0.607 (0.514, 0.435, 0.817, and 0.592 per video in the order above): ranking is good (mAP 0.818), and the IoU gap comes from broad queries keeping only the frames near their best one, and from clips splitting where a frame in the middle of a scene dips below the cutoff.
 
 Index times were measured on an NVIDIA GeForce RTX 3050 Laptop GPU, with one frame sampled every 2 s. That indexes about 45 times faster than real time. YOLO adds about a quarter of the index time (1.1–1.4 s per video) for its +0.014 F1 and +0.021 mAP. Search time is not included.
 
