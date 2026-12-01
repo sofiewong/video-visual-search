@@ -8,6 +8,7 @@ Run with:
 
 from __future__ import annotations
 
+import html
 import json
 import math
 import mimetypes
@@ -66,8 +67,9 @@ PAGE_TOP_PADDING = "6.5rem"
 HOME_FIXED_HEIGHT = 485
 # Videos a search shows at first, and how many more each Show more click adds
 RESULTS_PER_PAGE = 6
-# Videos per page in the Library
-LIBRARY_PER_PAGE = 6
+# Videos per page in the Library, and per row (Home and Search use GRID_COLUMNS)
+LIBRARY_PER_PAGE = 8
+LIBRARY_COLUMNS = 4
 # Height of everything on the Library page except the two rows of thumbnails,
 # in pixels: the thumbnails share the rest so the page fits without scrolling
 LIBRARY_FIXED_HEIGHT = 482
@@ -378,7 +380,9 @@ def video_card(video_id: str, path: Path, caption: str, deletable: bool = True,
     with st.container(border=True):
         #top row: file name, and an x button at the right to delete the video
         name, close = st.columns([5, 1], vertical_alignment="center")
-        name.write(f"**{path.name}**")
+        #one line; a long name ends in "..." and shows in full on hover
+        name.markdown(f'<div class="card-name" title="{html.escape(path.name)}">{html.escape(path.name)}</div>',
+                      unsafe_allow_html=True)
         if deletable and close.container(horizontal_alignment="right").button(
                 "✕", key=f"delete_{video_id}", type="tertiary", help="Delete from the index"):
             confirm_delete(video_id, path)
@@ -398,8 +402,8 @@ def video_card(video_id: str, path: Path, caption: str, deletable: bool = True,
 
 
 def video_grid(videos: dict[str, Path], captions: dict[str, str], deletable: bool = True,
-               clips: dict[str, list[dict]] | None = None) -> None:
-    """Cards in rows of GRID_COLUMNS. clips: matched clips per video, for search results."""
+               clips: dict[str, list[dict]] | None = None, columns: int = GRID_COLUMNS) -> None:
+    """Cards in rows of `columns`. clips: matched clips per video, for search results."""
     #each thumbnail button's background image, in one style block
     rules = []
     for video_id, path in videos.items():
@@ -409,8 +413,8 @@ def video_grid(videos: dict[str, Path], captions: dict[str, str], deletable: boo
     st.markdown(f"<style>{''.join(rules)}</style>", unsafe_allow_html=True)
 
     items = list(videos.items())
-    for row in range(0, len(items), GRID_COLUMNS):
-        for column, (video_id, path) in zip(st.columns(GRID_COLUMNS), items[row:row + GRID_COLUMNS]):
+    for row in range(0, len(items), columns):
+        for column, (video_id, path) in zip(st.columns(columns), items[row:row + columns]):
             with column:
                 video_card(video_id, path, captions.get(video_id, ""), deletable,
                            (clips or {}).get(video_id))
@@ -480,6 +484,8 @@ st.markdown(f"""<style>
   [class*="st-key-thumb_"] button:hover [data-testid="stIconMaterial"] {{
     background: {HIGHLIGHT_COLOR}; color: {TEXT_ON_HIGHLIGHT}; transform: scale(1.1);
   }}
+  /* video name on a card: one line, cut off with "..." when too long */
+  .card-name {{ font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
   /* time bar under a search result's thumbnail: matched clips highlighted */
   .clip-bar {{ position: relative; height: 8px; margin: 2px 0 4px; border-radius: 4px; background: #3a3d45; }}
   .clip-bar .clip {{ position: absolute; top: 0; height: 100%; border-radius: 4px; background: {HIGHLIGHT_COLOR}; }}
@@ -736,7 +742,8 @@ elif page == "Library":
         current = min(st.session_state.get("library_page", 1), pages)
         st.session_state.library_page = current
         shown = dict(list(videos.items())[(current - 1) * LIBRARY_PER_PAGE:current * LIBRARY_PER_PAGE])
-        video_grid(shown, {v: f"{i['frame_count']} frames" for v, i in info.items()})
+        video_grid(shown, {v: f"{i['frame_count']} frames" for v, i in info.items()},
+                   columns=LIBRARY_COLUMNS)
 
         # page navigation: previous arrow, page number, next arrow
         if pages > 1:
