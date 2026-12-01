@@ -201,9 +201,20 @@ CLIP scores can vary widely with query complexity, so a fixed threshold will let
 
 The trade-off is recall on broad queries. A query that matches much of a video, such as "trees" or "construction site", keeps only the frames close to its best one.
 
-The floor, margin, and `YOLO_WEIGHT` were tuned together for the best macro F1 over the queries of all three evaluation videos (see the evaluation below). In code, `search_query(..., floor=0.2, margin=0.06)` changes them for one search, and `search_query(..., threshold=0.3)` uses one fixed cutoff instead.
+The floor, margin, and `YOLO_WEIGHT` were tuned together for the best macro F1 over the queries of all four evaluation videos (see the evaluation below). In code, `search_query(..., floor=0.2, margin=0.06)` changes them for one search, and `search_query(..., threshold=0.3)` uses one fixed cutoff instead.
 
-A query's complexity (simple: 1–2 content words, moderate: 3–4, complex: 5+, after dropping filler words such as "a" and "the"; `STOPWORDS` in `src/search.py`) no longer affects search. Earlier versions used a threshold per complexity level, but every level's F1 peaks at about the same margin, so one margin fits all. The evaluation still breaks results down by complexity.
+A query's complexity (simple: 1–2 content words, moderate: 3–4, complex: 5+, after dropping filler words such as "a" and "the"; `STOPWORDS` in `src/search.py`) does not change search: every query uses the same floor, margin, and YOLO weight. Earlier versions used a fixed threshold per complexity level; the relative cutoff replaced them because every level's F1 peaks at about the same margin (0.045, 0.040, and 0.060 for simple, moderate, and complex queries on the four evaluation videos). The evaluation still breaks results down by complexity.
+
+Two settings for complex queries alone were tried and dropped. On the 11 complex queries:
+
+| Complex queries | Precision | Recall | F1 | mAP |
+| --- | --- | --- | --- | --- |
+| **margin 0.045, YOLO weight 0.03** (current) | 0.765 | 0.742 | **0.713** | 0.748 |
+| margin 0.045, YOLO weight 0.015 (dropped) | 0.741 | 0.767 | 0.709 | **0.758** |
+| margin 0.030, YOLO weight 0.015 (dropped) | **0.834** | 0.604 | 0.663 | **0.758** |
+
+- **Smaller margin.** On the first three videos (6 complex queries) margin 0.030 looked best, but with the fourth video it lost F1: it buys precision with more recall than it is worth.
+- **Smaller YOLO weight.** Halving it for complex queries, which describe more than the objects YOLO detects, made no measurable difference: from no YOLO at all to 1.5 times the weight, their F1 stays within 0.702–0.715.
 
 ### CLIP + YOLO score
 
@@ -267,7 +278,7 @@ The page layout is all in `app.py`, one `if page == ...` block per page.
 `src/evaluate.py` measures search precision and recall against hand-annotated time ranges on videos from the [FineVideo](https://huggingface.co/datasets/HuggingFaceFV/finevideo) dataset. Everything is written to `data/eval/`, so the main index and `metadata.db` are never touched.
 
 ```bash
-python -m src.evaluate --skip 0 1063 609
+python -m src.evaluate --skip 0 1063 609 1735
 ```
 
 | Flag | Default | Meaning |
@@ -298,22 +309,23 @@ Controls appear under each video, in the summary ("Controls returning nothing"),
 
 ### Results
 
-Three FineVideo samples, 42 hand-annotated queries and 15 controls in all:
+Four FineVideo samples, 57 hand-annotated queries and 20 controls in all:
 
 - **Sample 0**: a 208 s video about training heavy equipment operators (105 frames, 12 queries).
 - **Sample 1063**: a 264 s first-person video of a husky on a street, in a dog park, on a skateboard, and on park paths (133 frames, 13 queries).
 - **Sample 609**: a 202 s list of unhealthy foods: ice cream, pizza, fries, burgers, candy, soda, bread, chips, steak, beer, baked goods, and apples, mostly stock footage (101 frames, 17 queries).
+- **Sample 1735**: a 221 s travel vlog, John Green's trip through Indianapolis to Crown Hill Cemetery: talking to the camera in his office, a dashcam drive, the cemetery gate, mausoleums and obelisks, old portrait photos, and wide shots of graves (111 frames, 15 queries).
 
 Each video has controls ("man riding a bicycle", "chocolate cake", "a cat sleeping on a sofa", "people swimming in a pool") plus content from another video ("a husky on a leash", "excavator digging dirt"). "chocolate cake" is left out for sample 609, which shows chocolate brownies.
 
-Every combination of prompt and cutoff, each with its own settings tuned jointly on all three videos:
+Every combination of prompt and cutoff, each with its own settings tuned jointly on the first three videos (measured before sample 1735 was added):
 
 | Prompt | Cutoff | Macro F1 | mAP | Controls returning nothing |
 | --- | --- | --- | --- | --- |
 | query as typed | threshold per complexity level | 0.614 | 0.784 | 14/15 |
 | query as typed | relative (floor + margin) | 0.694 | 0.784 | 3/15 |
 | templates | threshold per complexity level | 0.628 | 0.777 | 14/15 |
-| **templates** | **relative (floor + margin)** — current | **0.706** | **0.796** | 10/15 |
+| **templates** | **relative (floor + margin)** — current | **0.705** | **0.799** | 10/15 |
 
 Templates help under either cutoff. The relative cutoff finds more, while the per-complexity thresholds reject more controls because they tune high (0.270–0.285). At the same rejection rate the relative cutoff still wins: with floor 0.28 it rejects 14/15 controls at F1 0.655, against 0.628.
 
@@ -324,11 +336,16 @@ With the current settings (YOLO weight 0.03, floor 0.24, margin 0.045), per vide
 | 0 (heavy equipment) | 0.637 | 0.735 | 0.611 / 0.694 | 5.2 s (1.7 + 2.2 + 1.3) | 50 ms |
 | 1063 (husky) | 0.553 | 0.682 | 0.550 / 0.701 | 5.8 s (1.9 + 2.5 + 1.4) | 44 ms |
 | 609 (food) | 0.873 | 0.927 | 0.858 / 0.894 | 4.4 s (1.5 + 1.8 + 1.1) | 43 ms |
-| **All three** | **0.706** | **0.796** | 0.692 / 0.777 | **15.4 s** for 339 frames | **45 ms** |
+| 1735 (travel vlog) | 0.698 | 0.880 | 0.684 / 0.853 | 4.8 s (1.5 + 2.1 + 1.2) | 43 ms |
+| **All four** | **0.704** | **0.818** | 0.690 / 0.797 | **20.2 s** for 450 frames | **45 ms** |
 
-Index times were measured on an NVIDIA GeForce RTX 3050 Laptop GPU, with one frame sampled every 2 s. That indexes about 45 times faster than real time. YOLO adds about a quarter of the index time (1.1–1.4 s per video) for its +0.014 F1 and +0.019 mAP. Search time is not included.
+Macro precision over all four videos is 0.768 and recall 0.751.
+
+Index times were measured on an NVIDIA GeForce RTX 3050 Laptop GPU, with one frame sampled every 2 s. That indexes about 45 times faster than real time. YOLO adds about a quarter of the index time (1.1–1.4 s per video) for its +0.014 F1 and +0.021 mAP. Search time is not included.
 
 The food video is the easiest. Its segments are short, each shows one food up close, and the narration's topics change cleanly. It is also where YOLO helps most: its food classes appear in few frames each (pizza in 9 of 101, cake in 13) and are detected reliably. "slice of carrot cake on a plate" goes from F1 0.75 with CLIP alone to 1.00, and "potato chips in a glass bowl" from AP 0.64 to 1.00.
+
+On the travel vlog, distinct scenes are found exactly: "man in a plaid shirt", "man wearing a blue beanie", "glass office building with a dinosaur sculpture", and "black and white photo of two men sitting" all score F1 1.00, and YOLO's traffic light class lifts "traffic lights" from F1 0.46 to 0.86. Its weak spot is look-alikes in a video full of similar stone. "large granite monument with four stone columns" scores F1 0.35 (AP 0.18): every frame of the cemetery shows grey stone monuments, and CLIP does not count columns. "red brick building" (precision 0.22) and "portrait of a man with a mustache" (0.25) also match similar-looking frames nearby. Broad queries lose recall as on the other videos: "cemetery" covers most of the video but returns 40% of it.
 
 Compared with the per-complexity thresholds, the gain on the first two videos mostly goes to queries whose frames ranked well but were swamped at a fixed threshold:
 
@@ -348,9 +365,10 @@ The cost is recall on queries whose matches are spread over much of the video, b
 
 YOLO does little or harms when its class is everywhere (a person in 63 of 105 frames of sample 0) or often missed (a dog in only 43 of 133 frames of sample 1063, missing the husky seen from behind). Query words are matched to classes by keyword, so "gummy bears" maps to YOLO's `bear` (the animal); YOLO found no bears in sample 609, so it did no harm there.
 
-**Controls: 10 of 15 return nothing.** The ones that fail are near misses, not random:
+**Controls: 14 of 20 return nothing.** The ones that fail are near misses, not random:
 
 - "man riding a bicycle" on the husky video: 43 frames, best score 0.308. The first-person shots moving along streets and paths look like riding to CLIP.
+- "man riding a bicycle" on the travel vlog: 25 frames, 0.271. The same mistake on the dashcam drive.
 - "excavator digging dirt" on the husky video: 12 frames, 0.281. The dog park and field are bare dirt.
 - "people swimming in a pool" on the husky video (0.259) and the food video (0.270, soda fizzing in a glass), and "man riding a bicycle" on sample 0 (0.260): 2 frames each.
 
@@ -358,22 +376,25 @@ No floor separates real queries from controls: the weakest real queries' best fr
 
 | Floor | F1, real queries | Controls returning nothing | Real queries that return nothing |
 | --- | --- | --- | --- |
-| **0.24** (current) | **0.706** | 10/15 | 0 |
-| 0.26 | 0.685 | 13/15 | 4 |
-| 0.28 | 0.655 | 14/15 | 6 |
-| 0.30 | 0.572 | 15/15 | 10 |
+| **0.24** (current) | **0.704** | 14/20 | 0 |
+| 0.26 | 0.682 | 17/20 | 5 |
+| 0.28 | 0.663 | 19/20 | 7 |
+| 0.30 | 0.579 | 20/20 | 13 |
 
 A higher floor is the right choice when a wrong clip is worse than a missed one; the current floor favors finding every query.
 
-The cross-video check (macro F1; settings tuned on the other two videos, scored on the one left out):
+The cross-video check (macro F1; settings tuned on the other three videos, scored on the one left out):
 
 | Video | Current settings | Tuned on the other videos | Tuned on itself |
 | --- | --- | --- | --- |
-| 0 | 0.637 | 0.584 | 0.666 |
-| 1063 | 0.553 | 0.460 | 0.556 |
-| 609 | 0.873 | 0.873 | 0.930 |
+| 0 | 0.637 | 0.568 | 0.666 |
+| 1063 | 0.553 | 0.345 | 0.556 |
+| 609 | 0.873 | 0.853 | 0.930 |
+| 1735 | 0.698 | 0.698 | 0.814 |
 
-Tuning on videos 0 and 1063 lands exactly on the current settings, and they transfer to the food video with no loss. Sample 1063 left out scores 0.460, up from 0.350 when only one other video was available for tuning. The floor and margin are stable across videos; the YOLO weight is the least stable setting (sample 0 alone prefers 0.15). With 42 queries on three videos, treat the tuned values as a reasonable default rather than a general result.
+Tuning on the first three videos lands exactly on the current settings, and they carry over to the travel vlog with no loss. Tuned on any three videos, the floor and margin stay close to the current values (0.24–0.25 and 0.045–0.050). The YOLO weight is not stable: tuned without sample 1063 it lands on 0.15, which drops sample 1063 to 0.345, since YOLO misses the husky in most of its frames.
+
+Joint tuning over all four videos finds weight 0.06, floor 0.25, margin 0.050 slightly ahead (F1 0.709 against 0.704), but with a lower mAP (0.814 against 0.818) and fewer controls rejected (13/20 against 14/20). The gap is within what a few queries change, so the current settings are kept. With 57 queries on four videos, treat the tuned values as a reasonable default rather than a general result.
 
 Results are saved to `data/eval/results/`:
 

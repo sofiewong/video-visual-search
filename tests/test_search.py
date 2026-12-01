@@ -13,13 +13,10 @@ from src.index_builder import EMBEDDING_FILENAME, save_index
 from src.search import (
     PROMPT_TEMPLATES,
     SCORE_FLOOR,
-    YOLO_WEIGHT,
-    YOLO_WEIGHT_SCALE,
     _default_encoder,
     encode_query,
     match_thresholds,
     prompt_complexity,
-    query_yolo_weight,
     format_hits,
     format_timestamp,
     group_clips_by_video,
@@ -276,14 +273,6 @@ def test_search_query_cutoff_is_per_video(tmp_path: Path) -> None:
     #by default park (0.6) is too far below ride (0.8) to be returned
     videos = search_query("x", index_dir=out, encoder=BothEncoder())
     assert [v["video_filename"] for v in videos] == ["ride.mp4"]
-
-
-def test_query_yolo_weight_is_lower_for_complex_queries() -> None:
-    assert query_yolo_weight("a dog") == pytest.approx(YOLO_WEIGHT * YOLO_WEIGHT_SCALE["simple"])
-    complex_query = "a man in a red jacket riding a bicycle down a busy street"
-    assert prompt_complexity(complex_query) == "complex"
-    assert query_yolo_weight(complex_query) < query_yolo_weight("a dog")
-    assert query_yolo_weight("a dog", base=0.0) == 0.0
 
 
 def test_encode_query_averages_prompt_templates() -> None:

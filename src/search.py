@@ -63,11 +63,6 @@ STOPWORDS = frozenset({
 # into the match margin without swamping CLIP. Tuned together with
 # SCORE_FLOOR and MATCH_MARGIN for the best macro F1 over the four evaluation videos.
 YOLO_WEIGHT = 0.03
-# Share of YOLO_WEIGHT used for each prompt complexity level. A complex
-# query describes more than the objects YOLO detects (actions, places,
-# relations), so a frame that only contains the object should get less of
-# a boost.
-YOLO_WEIGHT_SCALE = {"simple": 1.0, "moderate": 1.0, "complex": 0.5}
 # Lowest YOLO confidence that counts as the object being in a frame
 YOLO_MIN_CONFIDENCE = 0.25
 
@@ -183,11 +178,6 @@ def prompt_complexity(query: str) -> str:
     if count <= MODERATE_MAX_WORDS:
         return "moderate"
     return "complex"
-
-
-def query_yolo_weight(query: str, base: float = YOLO_WEIGHT) -> float:
-    """YOLO weight for this query: base scaled down for complex queries (YOLO_WEIGHT_SCALE)."""
-    return base * YOLO_WEIGHT_SCALE[prompt_complexity(query)]
 
 
 def encode_query(encoder: "TextEncoder", query: str) -> np.ndarray:
@@ -310,9 +300,8 @@ def search_query(
     only videos whose best frame is within video_margin of the best frame
     overall are kept; a threshold, if given, replaces all of that with one
     fixed cutoff. When the query names COCO objects, each frame's score is
-    its CLIP similarity plus yolo_weight times its YOLO score. yolo_weight
-    defaults to YOLO_WEIGHT scaled by the query's complexity
-    (query_yolo_weight); 0 is CLIP only.
+    its CLIP similarity plus yolo_weight (default YOLO_WEIGHT; 0 for CLIP
+    only) times its YOLO score.
     """
     if not query or not query.strip():
         raise ValueError("Query text must be non-empty.")
@@ -353,7 +342,7 @@ def search_query(
 
     #boost frames where YOLO found the objects the query names
     if yolo_weight is None:
-        yolo_weight = query_yolo_weight(query)
+        yolo_weight = YOLO_WEIGHT
     classes = query_classes(query)
     if classes and yolo_weight:
         scores = combine_scores(scores, yolo_scores(classes, len(records)), yolo_weight)
