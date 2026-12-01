@@ -9,6 +9,7 @@ Run with:
 from __future__ import annotations
 
 import json
+import math
 import mimetypes
 import re
 from pathlib import Path
@@ -65,6 +66,11 @@ PAGE_TOP_PADDING = "6.5rem"
 HOME_FIXED_HEIGHT = 485
 # Videos a search shows at first, and how many more each Show more click adds
 RESULTS_PER_PAGE = 6
+# Videos per page in the Library
+LIBRARY_PER_PAGE = 6
+# Height of everything on the Library page except the two rows of thumbnails,
+# in pixels: the thumbnails share the rest so the page fits without scrolling
+LIBRARY_FIXED_HEIGHT = 482
 # Videos per row in the Library grid
 GRID_COLUMNS = 3
 
@@ -709,10 +715,38 @@ elif page == "Add videos":
 
 # Library: indexed videos in a grid, a large player on Play, and delete on the x
 elif page == "Library":
+    # two rows of cards and the page arrows fit in one window: the
+    # thumbnails share the height left after everything else
+    st.markdown(f"""<style>
+      [data-testid="stMainBlockContainer"] {{ padding-bottom: 0.5rem; }}
+      [data-testid="stMain"] [data-testid="stVerticalBlock"] {{ gap: 0.75rem; }}
+      [class*="st-key-thumb_"] button {{
+        aspect-ratio: auto; height: clamp(56px, calc((100vh - {LIBRARY_FIXED_HEIGHT}px) / 2), 220px);
+      }}
+    </style>""", unsafe_allow_html=True)
     st.title("Library")
     videos = indexed_videos()
     if not videos:
         st.caption("No videos indexed yet.")
     else:
         info = database.get_indexed_video_info()
-        video_grid(videos, {v: f"{i['frame_count']} frames" for v, i in info.items()})
+        # LIBRARY_PER_PAGE videos per page; the page is kept in session_state
+        # and kept in range when videos are deleted
+        pages = math.ceil(len(videos) / LIBRARY_PER_PAGE)
+        current = min(st.session_state.get("library_page", 1), pages)
+        st.session_state.library_page = current
+        shown = dict(list(videos.items())[(current - 1) * LIBRARY_PER_PAGE:current * LIBRARY_PER_PAGE])
+        video_grid(shown, {v: f"{i['frame_count']} frames" for v, i in info.items()})
+
+        # page navigation: previous arrow, page number, next arrow
+        if pages > 1:
+            nav = st.container(horizontal=True, horizontal_alignment="center", vertical_alignment="center")
+            if nav.button("", key="library_prev", icon=":material/chevron_left:", type="tertiary",
+                          disabled=current == 1, help="Previous page"):
+                st.session_state.library_page = current - 1
+                st.rerun()
+            nav.markdown(f"Page **{current}** of {pages}", width="content")
+            if nav.button("", key="library_next", icon=":material/chevron_right:", type="tertiary",
+                          disabled=current == pages, help="Next page"):
+                st.session_state.library_page = current + 1
+                st.rerun()
