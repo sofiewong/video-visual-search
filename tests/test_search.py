@@ -13,10 +13,13 @@ from src.index_builder import EMBEDDING_FILENAME, save_index
 from src.search import (
     PROMPT_TEMPLATES,
     SCORE_FLOOR,
+    YOLO_WEIGHT,
+    YOLO_WEIGHT_SCALE,
     _default_encoder,
     encode_query,
     match_thresholds,
     prompt_complexity,
+    query_yolo_weight,
     format_hits,
     format_timestamp,
     group_clips_by_video,
@@ -242,8 +245,19 @@ def test_search_query_floor_drops_weak_videos(index_dir: Path) -> None:
 
 def test_match_thresholds_are_per_video() -> None:
     records = [asdict(make_record("a", 0)), asdict(make_record("a", 60)), asdict(make_record("b", 0))]
-    cutoffs = match_thresholds(records, np.array([0.30, 0.20, 0.26]), floor=0.24, margin=0.05)
+    cutoffs = match_thresholds(records, np.array([0.30, 0.20, 0.26]), floor=0.24, margin=0.05,
+                               video_margin=0.1)
     assert cutoffs == {"a": pytest.approx(0.25), "b": pytest.approx(0.24)}
+
+
+def test_match_thresholds_drop_videos_far_below_the_best() -> None:
+    records = [asdict(make_record("a", 0)), asdict(make_record("b", 0)), asdict(make_record("c", 0))]
+    cutoffs = match_thresholds(records, np.array([0.30, 0.28, 0.26]), floor=0.24, margin=0.05,
+                               video_margin=0.03)
+    #b is within 0.03 of the best video; c is not, so nothing in it can match
+    assert cutoffs["a"] == pytest.approx(0.25)
+    assert cutoffs["b"] == pytest.approx(0.24)
+    assert cutoffs["c"] == float("inf")
 
 
 def test_search_query_cutoff_is_per_video(tmp_path: Path) -> None:
@@ -256,8 +270,20 @@ def test_search_query_cutoff_is_per_video(tmp_path: Path) -> None:
     ]
     out = tmp_path / "index"
     save_index(out, np.stack([unit(0), unit(0), unit(1), unit(1)]), records)
-    videos = search_query("x", index_dir=out, encoder=BothEncoder())
+    videos = search_query("x", index_dir=out, encoder=BothEncoder(), video_margin=0.25)
     assert [v["video_filename"] for v in videos] == ["ride.mp4", "park.mp4"]
+
+    #by default park (0.6) is too far below ride (0.8) to be returned
+    videos = search_query("x", index_dir=out, encoder=BothEncoder())
+    assert [v["video_filename"] for v in videos] == ["ride.mp4"]
+
+
+def test_query_yolo_weight_is_lower_for_complex_queries() -> None:
+    assert query_yolo_weight("a dog") == pytest.approx(YOLO_WEIGHT * YOLO_WEIGHT_SCALE["simple"])
+    complex_query = "a man in a red jacket riding a bicycle down a busy street"
+    assert prompt_complexity(complex_query) == "complex"
+    assert query_yolo_weight(complex_query) < query_yolo_weight("a dog")
+    assert query_yolo_weight("a dog", base=0.0) == 0.0
 
 
 def test_encode_query_averages_prompt_templates() -> None:
