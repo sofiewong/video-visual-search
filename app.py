@@ -65,8 +65,16 @@ PAGE_TOP_PADDING = "6.5rem"
 # Height of everything on the Home page except the thumbnails, in pixels: the
 # thumbnails get the rest of the window height so the page fits without scrolling
 HOME_FIXED_HEIGHT = 485
-# Videos a search shows at first, and how many more each Show more click adds
-RESULTS_PER_PAGE = 6
+# Layouts the search results can be toggled between. fixed_height is the
+# height of everything on the page except the thumbnails, in pixels: the
+# thumbnails share the rest so the page fits without scrolling.
+SEARCH_LAYOUTS = {
+    "1x3": {"label": ":material/view_week:", "rows": 1, "columns": 3, "fixed_height": 524},
+    "2x4": {"label": ":material/grid_view:", "rows": 2, "columns": 4, "fixed_height": 625},
+}
+DEFAULT_SEARCH_LAYOUT = "1x3"
+# The most videos a search returns
+SEARCH_MAX_RESULTS = 1000
 # Videos per page in the Library, and per row (Home and Search use GRID_COLUMNS)
 LIBRARY_PER_PAGE = 8
 LIBRARY_COLUMNS = 4
@@ -420,6 +428,55 @@ def video_grid(videos: dict[str, Path], captions: dict[str, str], deletable: boo
                            (clips or {}).get(video_id))
 
 
+def current_page(state_key: str, total: int, per_page: int) -> tuple[int, int]:
+    """
+    The page number kept in session_state[state_key], kept in range (for
+    example after videos are deleted), and the number of pages.
+    """
+    pages = max(1, math.ceil(total / per_page))
+    current = min(max(st.session_state.get(state_key, 1), 1), pages)
+    st.session_state[state_key] = current
+    return current, pages
+
+
+def page_nav(state_key: str, current: int, pages: int) -> None:
+    """Previous arrow, page number, next arrow, centred; hidden when there is one page."""
+    if pages <= 1:
+        return
+    nav = st.container(horizontal=True, horizontal_alignment="center", vertical_alignment="center")
+    if nav.button("", key=f"{state_key}_prev", icon=":material/chevron_left:", type="tertiary",
+                  disabled=current == 1, help="Previous page"):
+        st.session_state[state_key] = current - 1
+        st.rerun()
+    nav.markdown(f"Page **{current}** of {pages}", width="content")
+    if nav.button("", key=f"{state_key}_next", icon=":material/chevron_right:", type="tertiary",
+                  disabled=current == pages, help="Next page"):
+        st.session_state[state_key] = current + 1
+        st.rerun()
+
+
+def keep_first_result_visible() -> None:
+    """After the results layout changes, show the page with the first video that was on screen."""
+    first = (st.session_state.get("search_page", 1) - 1) * st.session_state.get("search_per_page", 1)
+    layout = SEARCH_LAYOUTS[st.session_state.search_layout]
+    st.session_state.search_page = first // (layout["rows"] * layout["columns"]) + 1
+
+
+def fit_rows(fixed_height: int, rows: int) -> None:
+    """
+    CSS so a page with `rows` rows of cards fits in the window: less bottom
+    padding and smaller gaps, and the thumbnails share the height left after
+    fixed_height (everything else on the page, in pixels).
+    """
+    st.markdown(f"""<style>
+      [data-testid="stMainBlockContainer"] {{ padding-bottom: 0.5rem; }}
+      [data-testid="stMain"] [data-testid="stVerticalBlock"] {{ gap: 0.75rem; }}
+      [class*="st-key-thumb_"] button {{
+        aspect-ratio: auto; height: clamp(56px, calc((100vh - {fixed_height}px) / {rows}), 220px);
+      }}
+    </style>""", unsafe_allow_html=True)
+
+
 # --- page -----------------------------------------------------------------------------
 
 st.set_page_config(page_title="Video Visual Search", layout="wide")
@@ -651,6 +708,10 @@ if page == "Home":
 
 # Search: search box and results
 elif page == "Search":
+    # the chosen results layout (toggle next to "Search Results"), and CSS so
+    # its rows fit in the window
+    layout = SEARCH_LAYOUTS[st.session_state.setdefault("search_layout", DEFAULT_SEARCH_LAYOUT)]
+    fit_rows(layout["fixed_height"], rows=layout["rows"])
     st.title("Search")
     with st.form("search"):
         # one row: the text box, with the Search button right next to it
@@ -658,17 +719,14 @@ elif page == "Search":
         query = row.text_input("Find this moment", placeholder="e.g. a dog drinking from a water fountain")
         submitted = row.form_submit_button("Search", type="primary", key="search_button")
 
-    def run_search(text: str, top_k: int) -> None:
-        """
-        Search and keep the first top_k results in session_state. One extra
-        result is asked for, to know whether Show more has anything to add.
-        """
+    def run_search(text: str) -> None:
+        """Search and keep every matching video in session_state, best first, from page 1."""
         try:
-            found = search_query(text, index_dir=INDEX_DIR, top_k=top_k + 1, encoder=get_encoder())
+            st.session_state.results = search_query(
+                text, index_dir=INDEX_DIR, top_k=SEARCH_MAX_RESULTS, encoder=get_encoder()
+            )
             st.session_state.query = text
-            st.session_state.top_k = top_k
-            st.session_state.results = found[:top_k]
-            st.session_state.has_more = len(found) > top_k
+            st.session_state.search_page = 1
         except FileNotFoundError:
             st.session_state.results = None
             st.error("No index yet. Add a video first.")
@@ -676,34 +734,41 @@ elif page == "Search":
             st.session_state.results = None
             st.error(str(exc))
 
-    # a new search shows the first RESULTS_PER_PAGE videos
     if submitted and query.strip():
-        run_search(query.strip(), RESULTS_PER_PAGE)
+        run_search(query.strip())
 
-    # results are kept in session_state so clicking a clip does not clear them
+    # results are kept in session_state so clicking a clip or changing page
+    # does not clear them
     results = st.session_state.get("results")
     if results is not None:
-        st.header("Search Results")
+        # "Search Results" with the layout toggle on the right
+        heading, toggle = st.columns([3, 1], vertical_alignment="center")
+        heading.header("Search Results")
+        toggle.container(horizontal_alignment="right").segmented_control(
+            "Layout", list(SEARCH_LAYOUTS), key="search_layout", required=True,
+            format_func=lambda name: SEARCH_LAYOUTS[name]["label"],
+            on_change=keep_first_result_visible, label_visibility="collapsed",
+            help="Layout: one row of 3, or two rows of 4",
+        )
         if not results:
             st.info(f'No matches for "{st.session_state.query}".')
-        # the same cards as the Library, best match first, with the matched
-        # clips highlighted on a time bar under each thumbnail
+        # per page: the layout's rows x columns, in the same cards as the
+        # Library, with the matched clips highlighted on a time bar under
+        # each thumbnail
+        per_page = layout["rows"] * layout["columns"]
+        st.session_state.search_per_page = per_page
+        current, pages = current_page("search_page", len(results), per_page)
+        shown = results[(current - 1) * per_page:current * per_page]
         video_grid(
-            {v["video_id"]: Path(v.get("video_path") or v["video_filename"]) for v in results},
-            {v["video_id"]: f"{len(v['clips'])} matching clip(s) · best score {v['score']:.3f}"
+            {v["video_id"]: Path(v.get("video_path") or v["video_filename"]) for v in shown},
+            {v["video_id"]: f"{len(v['clips'])} clip{'s' if len(v['clips']) != 1 else ''} · best {v['score']:.3f}"
                             + (f" · YOLO: {', '.join(v['objects'])}" if v["objects"] else "")
-             for v in results},
+             for v in shown},
             deletable=False,
-            clips={v["video_id"]: v["clips"] for v in results},
+            clips={v["video_id"]: v["clips"] for v in shown},
+            columns=layout["columns"],
         )
-
-        # Show more adds another RESULTS_PER_PAGE videos to the same search,
-        # and only appears when there are more matching videos
-        if results and st.session_state.get("has_more"):
-            with st.container(horizontal_alignment="center"):
-                if st.button("Show more", key="show_more", icon=":material/expand_more:"):
-                    run_search(st.session_state.query, st.session_state.top_k + RESULTS_PER_PAGE)
-                    st.rerun()
+        page_nav("search_page", current, pages)
 
 
 # Add videos: upload and index
@@ -723,37 +788,16 @@ elif page == "Add videos":
 elif page == "Library":
     # two rows of cards and the page arrows fit in one window: the
     # thumbnails share the height left after everything else
-    st.markdown(f"""<style>
-      [data-testid="stMainBlockContainer"] {{ padding-bottom: 0.5rem; }}
-      [data-testid="stMain"] [data-testid="stVerticalBlock"] {{ gap: 0.75rem; }}
-      [class*="st-key-thumb_"] button {{
-        aspect-ratio: auto; height: clamp(56px, calc((100vh - {LIBRARY_FIXED_HEIGHT}px) / 2), 220px);
-      }}
-    </style>""", unsafe_allow_html=True)
+    fit_rows(LIBRARY_FIXED_HEIGHT, rows=2)
     st.title("Library")
     videos = indexed_videos()
     if not videos:
         st.caption("No videos indexed yet.")
     else:
         info = database.get_indexed_video_info()
-        # LIBRARY_PER_PAGE videos per page; the page is kept in session_state
-        # and kept in range when videos are deleted
-        pages = math.ceil(len(videos) / LIBRARY_PER_PAGE)
-        current = min(st.session_state.get("library_page", 1), pages)
-        st.session_state.library_page = current
+        # LIBRARY_PER_PAGE videos per page, with page arrows below
+        current, pages = current_page("library_page", len(videos), LIBRARY_PER_PAGE)
         shown = dict(list(videos.items())[(current - 1) * LIBRARY_PER_PAGE:current * LIBRARY_PER_PAGE])
         video_grid(shown, {v: f"{i['frame_count']} frames" for v, i in info.items()},
                    columns=LIBRARY_COLUMNS)
-
-        # page navigation: previous arrow, page number, next arrow
-        if pages > 1:
-            nav = st.container(horizontal=True, horizontal_alignment="center", vertical_alignment="center")
-            if nav.button("", key="library_prev", icon=":material/chevron_left:", type="tertiary",
-                          disabled=current == 1, help="Previous page"):
-                st.session_state.library_page = current - 1
-                st.rerun()
-            nav.markdown(f"Page **{current}** of {pages}", width="content")
-            if nav.button("", key="library_next", icon=":material/chevron_right:", type="tertiary",
-                          disabled=current == pages, help="Next page"):
-                st.session_state.library_page = current + 1
-                st.rerun()
+        page_nav("library_page", current, pages)
