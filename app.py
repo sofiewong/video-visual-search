@@ -42,13 +42,10 @@ SAMPLE_INTERVAL_SEC = 2.0
 SIDEBAR_WIDTH = 240
 # Width of the icon strip left when the sidebar is collapsed
 SIDEBAR_COLLAPSED_WIDTH = 64
-SIDEBAR_BACKGROUND = "#0c0b0a"                # darker than the page
+SIDEBAR_BACKGROUND = "#121110"                # slightly darker than the page
 SIDEBAR_LINE = "rgba(250, 250, 250, 0.12)"   # thin line between sidebar and page
 SIDEBAR_HOVER = "rgba(250, 250, 250, 0.06)"
 SIDEBAR_SELECTED = "rgba(250, 250, 250, 0.10)"
-# Sidebar frosted glass: strength of the white frost and of the grain (0 to 1)
-SIDEBAR_FROST = 0.05
-SIDEBAR_GRAIN = 0.15
 # Background of the counts on the Home page
 METRIC_BACKGROUND = "rgba(250, 250, 250, 0.05)"
 # Stained-glass tints of the three count boxes (left to right)
@@ -574,27 +571,20 @@ st.markdown(f"""<style>
   }}
   /* the search box on the Search page: slightly lighter than the page */
   [data-testid="stForm"] {{ background-color: {SEARCH_BOX_BACKGROUND}; }}
-  /* narrower sidebar (Streamlit's default is about 300px), same colour as
+  /* narrower sidebar (Streamlit's default is about 300px), slightly darker than
      the page, with a thin line on its right */
   [data-testid="stSidebar"] {{
     width: {SIDEBAR_WIDTH}px !important; min-width: {SIDEBAR_WIDTH}px !important;
     background-color: {SIDEBAR_BACKGROUND}; border-right: 1px solid {SIDEBAR_LINE};
-    /* frosted glass: a faint white sheen, a soft highlight on the right edge, and fine grain (::after) */
-    background-image:
-      radial-gradient(140% 60% at 0% 0%, rgba(255, 255, 255, 0.07), transparent 60%),
-      linear-gradient(160deg, rgba(255, 255, 255, {SIDEBAR_FROST}), rgba(255, 255, 255, 0.03) 70%);
-    backdrop-filter: blur(16px) saturate(140%);
-    border-right: 1px solid rgba(255, 255, 255, 0.16) !important;
-    box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.12), 6px 0 24px rgba(0, 0, 0, 0.45);
     /* no width animation when opening, so text never wraps in a half-open sidebar */
     transition: none !important;
   }}
-  [data-testid="stSidebar"]::after {{
-    content: ""; position: absolute; inset: 0; pointer-events: none; opacity: {SIDEBAR_GRAIN};
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  }}
   [data-testid="stSidebar"] :is(.sidebar-name, .sidebar-section, p) {{ white-space: nowrap; overflow: hidden; }}
-  .sidebar-name {{ font-size: 22px; font-weight: 600; margin: 0 0 20px 10px; }}
+  .sidebar-name {{ font-size: 20px; font-weight: 600; margin: 0 0 20px 10px; }}
+  /* the app name sits at the very top, level with the sidebar's collapse
+     button (shown on hover), which moves to the right edge and stays clickable */
+  [data-testid="stSidebarUserContent"] {{ margin-top: -64px; }}
+  [data-testid="stSidebarCollapseButton"] {{ position: relative; z-index: 2; margin-right: -20px; }}
   .sidebar-section {{ font-size: 13px; font-weight: 600; margin: 12px 0 -4px 10px; }}
   /* page links: left aligned, small text, rounded highlight on hover */
   [data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"] {{
@@ -626,7 +616,7 @@ st.markdown(f"""<style>
   }}
   body:has([data-testid="stExpandSidebarButton"]) [data-testid="stSidebarContent"] {{ padding: 0 !important; }}
   body:has([data-testid="stExpandSidebarButton"]) [data-testid="stSidebarUserContent"] {{
-    width: 100% !important; padding: 0 !important; box-sizing: border-box;
+    width: 100% !important; padding: 0 !important; box-sizing: border-box; margin-top: 0;
   }}
   body:has([data-testid="stExpandSidebarButton"]) [data-testid="stSidebarUserContent"]
     :is([data-testid="stVerticalBlock"], [data-testid="stLayoutWrapper"], [data-testid="stElementContainer"]) {{
