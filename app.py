@@ -42,10 +42,13 @@ SAMPLE_INTERVAL_SEC = 2.0
 SIDEBAR_WIDTH = 240
 # Width of the icon strip left when the sidebar is collapsed
 SIDEBAR_COLLAPSED_WIDTH = 64
-SIDEBAR_BACKGROUND = "#171614"                # same as the page
+SIDEBAR_BACKGROUND = "#0c0b0a"                # darker than the page
 SIDEBAR_LINE = "rgba(250, 250, 250, 0.12)"   # thin line between sidebar and page
 SIDEBAR_HOVER = "rgba(250, 250, 250, 0.06)"
 SIDEBAR_SELECTED = "rgba(250, 250, 250, 0.10)"
+# Sidebar frosted glass: strength of the white frost and of the grain (0 to 1)
+SIDEBAR_FROST = 0.05
+SIDEBAR_GRAIN = 0.15
 # Background of the counts on the Home page
 METRIC_BACKGROUND = "rgba(250, 250, 250, 0.05)"
 # Stained-glass tints of the three count boxes (left to right)
@@ -576,8 +579,19 @@ st.markdown(f"""<style>
   [data-testid="stSidebar"] {{
     width: {SIDEBAR_WIDTH}px !important; min-width: {SIDEBAR_WIDTH}px !important;
     background-color: {SIDEBAR_BACKGROUND}; border-right: 1px solid {SIDEBAR_LINE};
+    /* frosted glass: a faint white sheen, a soft highlight on the right edge, and fine grain (::after) */
+    background-image:
+      radial-gradient(140% 60% at 0% 0%, rgba(255, 255, 255, 0.07), transparent 60%),
+      linear-gradient(160deg, rgba(255, 255, 255, {SIDEBAR_FROST}), rgba(255, 255, 255, 0.03) 70%);
+    backdrop-filter: blur(16px) saturate(140%);
+    border-right: 1px solid rgba(255, 255, 255, 0.16) !important;
+    box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.12), 6px 0 24px rgba(0, 0, 0, 0.45);
     /* no width animation when opening, so text never wraps in a half-open sidebar */
     transition: none !important;
+  }}
+  [data-testid="stSidebar"]::after {{
+    content: ""; position: absolute; inset: 0; pointer-events: none; opacity: {SIDEBAR_GRAIN};
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
   }}
   [data-testid="stSidebar"] :is(.sidebar-name, .sidebar-section, p) {{ white-space: nowrap; overflow: hidden; }}
   .sidebar-name {{ font-size: 22px; font-weight: 600; margin: 0 0 20px 10px; }}
