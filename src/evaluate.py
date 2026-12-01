@@ -45,12 +45,14 @@ from src.search import (
     MATCH_MARGIN,
     SCORE_FLOOR,
     YOLO_WEIGHT,
+    YOLO_WEIGHT_SCALE,
     combine_scores,
     encode_query,
     find_clips,
     load_faiss_index,
     prompt_complexity,
     query_classes,
+    query_yolo_weight,
     search_query,
     yolo_scores,
 )
@@ -466,9 +468,13 @@ def evaluate(eval_dir: Path, videos: list[dict], encoder,
                       f"(frames are {SAMPLE_INTERVAL_SEC:g}s apart)")
                 continue
 
-            #frames inside the clips returned by the search pipeline
+            #frames inside the clips returned by the search pipeline. Each query is
+            #scored on its own video, so the filter that drops videos far below the
+            #best one (VIDEO_MARGIN) is turned off: other videos must not hide it
+            #yolo_weight is the base weight; like search, complex queries get less of it
+            weight = query_yolo_weight(query["query"], yolo_weight)
             hits = search_query(query["query"], index_dir=index_dir, top_k=100, encoder=encoder,
-                                yolo_weight=yolo_weight)
+                                yolo_weight=weight, video_margin=float("inf"))
             clips = [clip for hit in hits if hit["video_id"] == video_id for clip in hit["clips"]]
             predicted = np.array([
                 any(clip["start_sec"] <= t <= clip["end_sec"] for clip in clips)
@@ -480,7 +486,7 @@ def evaluate(eval_dir: Path, videos: list[dict], encoder,
             clip_scores = video_embeddings @ encode_query(encoder, query["query"])
             classes = query_classes(query["query"])
             object_scores = yolo_scores(classes, len(records))[rows]
-            scores = combine_scores(clip_scores, object_scores, yolo_weight)
+            scores = combine_scores(clip_scores, object_scores, weight)
             complexity = prompt_complexity(query["query"])
             #search's cutoff for this video
             threshold = max(SCORE_FLOOR, float(scores.max()) - MATCH_MARGIN)
@@ -666,10 +672,12 @@ class MaskCache:
         self._masks: dict[tuple[int, float, int], np.ndarray] = {}
 
     def scores(self, i: int, weight: float) -> np.ndarray:
+        """Search's frame scores of query i; weight is the base YOLO weight, scaled by complexity."""
         key = (i, round(float(weight), 6))
         if key not in self._scores:
             case = self.cases[i]
-            self._scores[key] = combine_scores(case["clip"], case["objects"], weight)
+            scaled = weight * YOLO_WEIGHT_SCALE[case["complexity"]]
+            self._scores[key] = combine_scores(case["clip"], case["objects"], scaled)
         return self._scores[key]
 
     def cutoff(self, i: int, weight: float, floor: float, margin: float) -> float:
@@ -1317,7 +1325,7 @@ def main(argv: list[str] | None = None) -> int:
         "--yolo-weight",
         type=float,
         default=YOLO_WEIGHT,
-        help=f"Weight of the YOLO score in search (default: {YOLO_WEIGHT}; 0 for CLIP only).",
+        help=f"Base weight of the YOLO score in search, halved for complex queries (default: {YOLO_WEIGHT}; 0 for CLIP only).",
     )
     parser.add_argument(
         "--retime-index",

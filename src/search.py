@@ -19,10 +19,16 @@ from src.database import get_all_frame_metadata, get_class_confidences
 # different scale for every query, so a cutoff relative to the best frame
 # fits each query; the floor keeps a video that does not show the query at
 # all from returning its least-bad frames. Tuned together with YOLO_WEIGHT
-# for the best macro F1 over the three evaluation videos
-# (`python -m src.evaluate --skip 0 1063 609`; run it to retune).
+# for the best macro F1 over the four evaluation videos
+# (`python -m src.evaluate --skip 0 1063 609 1735`; run it to retune).
 SCORE_FLOOR = 0.24
 MATCH_MARGIN = 0.045
+# A video is only returned when its best frame is within VIDEO_MARGIN of the
+# best frame across all videos. With many videos indexed, some clear the
+# floor by chance; this drops them whenever another video matches clearly
+# better, while a query no video matches well still returns its best videos.
+# The evaluation scores each query on its own video, so it turns this off.
+VIDEO_MARGIN = 0.02
 
 # Templates the query is placed in before CLIP encodes it. Their averaged
 # embedding matches frames better than the bare query, since CLIP was
@@ -55,8 +61,13 @@ STOPWORDS = frozenset({
 # names a COCO object: final = clip + YOLO_WEIGHT * yolo. CLIP scores span
 # about 0.15-0.35, so a small weight nudges frames that contain the object
 # into the match margin without swamping CLIP. Tuned together with
-# SCORE_FLOOR and MATCH_MARGIN for the best macro F1 over the three evaluation videos.
+# SCORE_FLOOR and MATCH_MARGIN for the best macro F1 over the four evaluation videos.
 YOLO_WEIGHT = 0.03
+# Share of YOLO_WEIGHT used for each prompt complexity level. A complex
+# query describes more than the objects YOLO detects (actions, places,
+# relations), so a frame that only contains the object should get less of
+# a boost.
+YOLO_WEIGHT_SCALE = {"simple": 1.0, "moderate": 1.0, "complex": 0.5}
 # Lowest YOLO confidence that counts as the object being in a frame
 YOLO_MIN_CONFIDENCE = 0.25
 
@@ -174,6 +185,11 @@ def prompt_complexity(query: str) -> str:
     return "complex"
 
 
+def query_yolo_weight(query: str, base: float = YOLO_WEIGHT) -> float:
+    """YOLO weight for this query: base scaled down for complex queries (YOLO_WEIGHT_SCALE)."""
+    return base * YOLO_WEIGHT_SCALE[prompt_complexity(query)]
+
+
 def encode_query(encoder: "TextEncoder", query: str) -> np.ndarray:
     """
     CLIP embedding of the query: the normalized mean of its embeddings in
@@ -193,16 +209,23 @@ def match_thresholds(
     scores: np.ndarray,
     floor: float = SCORE_FLOOR,
     margin: float = MATCH_MARGIN,
+    video_margin: float = VIDEO_MARGIN,
 ) -> dict[str, float]:
     """
     Cutoff of each video: within margin of its best frame score, and never
-    below floor.
+    below floor. A video whose best frame is more than video_margin below
+    the best frame of any video gets an infinite cutoff, so nothing in it
+    matches.
     """
     best: dict[str, float] = {}
     for record, score in zip(records, scores):
         video_id = record["video_id"]
         best[video_id] = max(best.get(video_id, float("-inf")), float(score))
-    return {video_id: max(floor, top - margin) for video_id, top in best.items()}
+    overall = max(best.values(), default=float("-inf"))
+    return {
+        video_id: max(floor, top - margin) if top >= overall - video_margin else float("inf")
+        for video_id, top in best.items()
+    }
 
 
 def query_classes(query: str) -> list[str]:
@@ -276,17 +299,20 @@ def search_query(
     yolo_weight: float | None = None,
     floor: float = SCORE_FLOOR,
     margin: float = MATCH_MARGIN,
+    video_margin: float = VIDEO_MARGIN,
 ) -> list[dict]:
     """
     Encode query with CLIP and return the top matching videos.
 
     Each result holds every matched clip in that video, and videos are
     ranked by their best clip score. A frame matches when its score is
-    within margin of the best frame of its video and at least floor; a
-    threshold, if given, replaces that with one fixed cutoff. When the
-    query names COCO objects, each frame's score is its CLIP similarity
-    plus yolo_weight (default YOLO_WEIGHT; 0 for CLIP only) times its
-    YOLO score.
+    within margin of the best frame of its video and at least floor, and
+    only videos whose best frame is within video_margin of the best frame
+    overall are kept; a threshold, if given, replaces all of that with one
+    fixed cutoff. When the query names COCO objects, each frame's score is
+    its CLIP similarity plus yolo_weight times its YOLO score. yolo_weight
+    defaults to YOLO_WEIGHT scaled by the query's complexity
+    (query_yolo_weight); 0 is CLIP only.
     """
     if not query or not query.strip():
         raise ValueError("Query text must be non-empty.")
@@ -327,13 +353,14 @@ def search_query(
 
     #boost frames where YOLO found the objects the query names
     if yolo_weight is None:
-        yolo_weight = YOLO_WEIGHT
+        yolo_weight = query_yolo_weight(query)
     classes = query_classes(query)
     if classes and yolo_weight:
         scores = combine_scores(scores, yolo_scores(classes, len(records)), yolo_weight)
 
     #each video keeps the frames close to its best one
-    cutoff = threshold if threshold is not None else match_thresholds(records, scores, floor, margin)
+    cutoff = threshold if threshold is not None else match_thresholds(
+        records, scores, floor, margin, video_margin)
 
     # Group high-scoring frames into time ranges
     clips = find_clips(records, scores, cutoff)
