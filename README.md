@@ -35,6 +35,10 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+The reference frame embeddings for search's stand-out check (`data/reference/`, 0.7 MB) are included in the repository. To rebuild them, run `python -m src.reference` (downloads about 1.1 GB, which is deleted afterwards).
+
+The Streamlit GUI needs Streamlit 1.67 or later.
+
 ## Input videos
 
 Place files in `data/videos/`. Supported formats: **MP4**, **AVI**, **MOV**.

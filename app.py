@@ -489,7 +489,7 @@ st.set_page_config(page_title="Video Visual Search", layout="wide")
 st.markdown(f"""<style>
   [data-testid^="stBaseButton-primary"],
   [data-testid^="stBaseButton-primary"] * {{ color: {TEXT_ON_HIGHLIGHT} !important; font-weight: 700; }}
-  /* chosen items in a multiselect (the Contains filter) also take primaryColor:
+  /* chosen objects in the Objects search multiselect also take primaryColor:
      dark grey with white text instead, so they are readable */
   [data-testid="stMultiSelectTagsContainer"] [data-tag] {{ background-color: #3d3d3d !important; }}
   [data-testid="stMultiSelectTagsContainer"] [data-tag],
