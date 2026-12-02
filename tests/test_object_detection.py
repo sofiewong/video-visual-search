@@ -11,6 +11,7 @@ import pytest
 from src.database import (
     delete_videos,
     get_class_confidences,
+    get_detected_classes,
     get_undetected_videos,
     mark_video_indexed,
     replace_video_metadata,
@@ -22,7 +23,9 @@ from src.object_detector import Detection, YOLODetector, iter_video_frames
 from src.search import (
     combine_scores,
     format_hits,
+    frames_with_classes,
     query_classes,
+    search_objects,
     search_query,
     yolo_scores,
 )
@@ -44,6 +47,18 @@ def test_save_detections_and_class_confidences() -> None:
     assert sorted(get_class_confidences(["person", "dog"])) == [(0, "person", 0.8), (1, "dog", 0.6)]
     assert get_class_confidences(["dog"], min_confidence=0.7) == []
     assert get_class_confidences([]) == []
+
+
+def test_get_detected_classes_counts_frames() -> None:
+    records = [make_record("v", 0), make_record("v", 60), make_record("v", 120)]
+    save_frame_metadata(records)
+    save_detections(records, [[det("person", 0.8), det("person", 0.7)],
+                              [det("person", 0.9), det("dog", 0.5)],
+                              [det("dog", 0.1)]], "m.pt")
+    #each frame counts once per class, most frequent first
+    assert get_detected_classes() == {"person": 2, "dog": 2}
+    assert get_detected_classes(min_confidence=0.25) == {"person": 2, "dog": 1}
+    assert list(get_detected_classes(min_confidence=0.25)) == ["person", "dog"]
 
 
 def test_save_detections_replaces_earlier_rows() -> None:
@@ -239,6 +254,32 @@ def test_search_yolo_boost_lifts_frames_over_threshold(bicycle_index: Path) -> N
     assert clip["matched_frames"] == 3
     assert clip["score"] == pytest.approx(1.018)
     assert "YOLO objects: bicycle" in format_hits("a bicycle", hits)
+
+
+def test_frames_with_classes_needs_every_class() -> None:
+    records = [make_record("v", 0), make_record("v", 60), make_record("v", 120)]
+    save_frame_metadata(records)
+    save_detections(records, [[det("person", 0.8), det("dog", 0.6)],
+                              [det("person", 0.9)],
+                              [det("dog", 0.1)]], "m.pt")
+    assert frames_with_classes(["person", "dog"], 3).tolist() == [True, False, False]
+    assert frames_with_classes(["dog"], 3).tolist() == [True, False, False]
+    assert frames_with_classes([], 3).tolist() == [True, True, True]
+
+
+def test_search_objects_returns_frames_with_the_object(bicycle_index: Path) -> None:
+    #no text query: the three frames where YOLO saw a bicycle, scored by its confidence
+    [video] = search_objects(["bicycle"], index_dir=bicycle_index)
+    [clip] = video["clips"]
+    assert clip["matched_frames"] == 3
+    assert clip["score"] == pytest.approx(0.9)
+    assert video["objects"] == ["bicycle"]
+
+    #every class must be in the frame
+    assert search_objects(["dog"], index_dir=bicycle_index) == []
+    assert search_objects(["bicycle", "dog"], index_dir=bicycle_index) == []
+    with pytest.raises(ValueError, match="at least one object"):
+        search_objects([], index_dir=bicycle_index)
 
 
 def test_search_without_coco_object_is_clip_only(bicycle_index: Path) -> None:
