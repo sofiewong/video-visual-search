@@ -17,6 +17,14 @@ def isolated_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def no_reference_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Search ignores data/reference unless a test provides its own reference frames."""
+    import src.search as search
+
+    monkeypatch.setattr(search, "load_reference_embeddings", lambda *args, **kwargs: None)
+
+
+@pytest.fixture(autouse=True)
 def fake_default_detector(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never download YOLO weights in tests: the default detector is a fake."""
     import src.index_builder as index_builder

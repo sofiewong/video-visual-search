@@ -191,7 +191,7 @@ CLIP was trained on image captions, so a caption-like query matches better than 
 
 ### Match cutoff
 
-A frame matches when its score is **within `MATCH_MARGIN` (`0.045`) of the best frame in its video**, and at least `SCORE_FLOOR` (`0.24`):
+A frame matches when its score is **within `MATCH_MARGIN` (`0.040`) of the best frame in its video**, and at least `SCORE_FLOOR` (`0.25`):
 
 ```
 cutoff(video) = max(SCORE_FLOOR, best frame score in the video - MATCH_MARGIN)
@@ -201,15 +201,23 @@ CLIP scores can vary widely with query complexity, so a fixed threshold will let
 
 The trade-off is recall on broad queries. A query that matches much of a video, such as "trees" or "construction site", keeps only the frames close to its best one.
 
-The floor, margin, and `YOLO_WEIGHT` were tuned together for the best macro F1 over the queries of all four evaluation videos (see the evaluation below). In code, `search_query(..., floor=0.2, margin=0.06)` changes them for one search, and `search_query(..., threshold=0.3)` uses one fixed cutoff instead.
+The floor (`0.25`) and margin (`0.040`) were chosen for precision across a library rather than for the best F1 within one video (see "Precision across videos" in the evaluation below), and `YOLO_WEIGHT` (`0.03`) for the best macro F1. In code, `search_query(..., floor=0.2, margin=0.06)` changes them for one search, and `search_query(..., threshold=0.3)` uses one fixed cutoff instead.
+
+**Stand-out check.** Every prompt has a best frame in every video, even one the video never shows ("a cat sleeping on a sofa"), and CLIP's raw scores cannot tell the two apart: "man riding a bicycle" reaches 0.308 on a husky video, above many real matches. What differs is whether the best frame stands out. Each query is also scored on a fixed **reference set** of 660 frames (10 from each of 66 varied FineVideo videos, none of them in the library or the evaluation set; `src/reference.py`), and a video is only returned when its best CLIP score is at least `MIN_STAND_OUT` (`3.0`) standard deviations above the query's mean on those frames:
+
+```
+stand-out(video) = (best CLIP score in the video - mean over reference frames) / std over reference frames
+```
+
+The comparison is against a fixed set rather than the library, because a library of similar videos would make its own content look ordinary: in a library that is mostly dog videos, "a dog" stands out from the reference frames by 3.6–4.7 in every dog video, but by under 2 compared with the library itself. The reference set is built once with `python -m src.reference` (it downloads two FineVideo shards, about 1.1 GB, and keeps only `data/reference/reference_embeddings.npy`, 0.7 MB, with the source videos listed in `reference_sources.json`). Without it, search skips the check. `search_query(..., min_stand_out=None)` turns it off for one search.
 
 A query's complexity (simple: 1–2 content words, moderate: 3–4, complex: 5+, after dropping filler words such as "a" and "the"; `STOPWORDS` in `src/search.py`) does not change search: every query uses the same floor, margin, and YOLO weight. Earlier versions used a fixed threshold per complexity level; the relative cutoff replaced them because every level's F1 peaks at about the same margin (0.045, 0.040, and 0.060 for simple, moderate, and complex queries on the four evaluation videos). The evaluation still breaks results down by complexity.
 
-Two settings for complex queries alone were tried and dropped. On the 11 complex queries:
+Two settings for complex queries alone were tried and dropped. On the 11 complex queries, measured with the earlier floor 0.24 and margin 0.045:
 
 | Complex queries | Precision | Recall | F1 | mAP |
 | --- | --- | --- | --- | --- |
-| **margin 0.045, YOLO weight 0.03** (current) | 0.765 | 0.742 | **0.713** | 0.748 |
+| **margin 0.045, YOLO weight 0.03** (same for every query) | 0.765 | 0.742 | **0.713** | 0.748 |
 | margin 0.045, YOLO weight 0.015 (dropped) | 0.741 | 0.767 | 0.709 | **0.758** |
 | margin 0.030, YOLO weight 0.015 (dropped) | **0.834** | 0.604 | 0.663 | **0.758** |
 
@@ -265,7 +273,11 @@ streamlit run app.py
 The sidebar on the left switches between four pages:
 
 - **Home** (the first page): a **Start Searching** button that opens the Search page, the number of indexed videos and frames, and the most recently added videos.
-- **Search:** type a query and click **Search**. Matching videos are shown as cards like the Library's, best match first. A toggle next to **Search Results** switches between one row of 3 per page and two rows of 4 per page (`SEARCH_LAYOUTS` in `app.py`); switching keeps the first video that was on screen in view. When there is more than one page, arrows and the page number below the results move between pages; a new search starts on page 1. Each card has a time bar under its thumbnail with the matched clips highlighted (hover over a block for its times), and a caption with the number of matching clips and the best score (for example "8 clips · best 0.284"). Clicking a thumbnail opens a large pop-up player whose time bar also highlights the clips: it starts at the first clip, **Next clip** jumps to the next one (after the last, back to the first), clicking a highlighted block jumps to that clip, and clicking elsewhere on the bar seeks. The player is plain HTML5 in `PLAYER_HTML` in `app.py`, and the video is streamed by Streamlit the same way `st.video` streams files.
+- **Search:** a toggle next to the title picks one of two ways to search (switching clears the results):
+  - **Sentence:** type a description and click **Search**. Frames are scored by CLIP, with the small YOLO bonus when the query names a COCO object (`search_query` in `src/search.py`).
+  - **Objects:** no prompt; choose one or more objects from the ones YOLO found in your videos (each listed with how many frames it appears in) and click **Search**. It returns every moment where YOLO detected all of them with a confidence of at least `0.5` (`OBJECT_SEARCH_MIN_CONFIDENCE`), most confident first (`search_objects`). The sentence search's YOLO bonus counts detections from `0.25`, but here detections are the whole result, so less certain ones are left out to avoid false positives; the frame counts in the list use the same `0.5`. This is a separate mode rather than a bigger YOLO weight in sentence search: on the evaluation set, raising the weight for one-word object queries lowered F1, because YOLO's classes are broad ("women" → person) and it misses objects.
+
+  Matching videos are shown as cards like the Library's, best match first. A toggle next to **Search Results** switches between one row of 3 per page and two rows of 4 per page (`SEARCH_LAYOUTS` in `app.py`); switching keeps the first video that was on screen in view. When there is more than one page, arrows and the page number below the results move between pages; a new search starts on page 1. Each card has a time bar under its thumbnail with the matched clips highlighted (hover over a block for its times), and a caption with the number of matching clips and the best score (for example "8 clips · best 0.284"; in Objects mode, the YOLO confidence). Clicking a thumbnail opens a large pop-up player whose time bar also highlights the clips: it starts at the first clip, **Next clip** jumps to the next one (after the last, back to the first), clicking a highlighted block jumps to that clip, and clicking elsewhere on the bar seeks. The player is plain HTML5 in `PLAYER_HTML` in `app.py`, and the video is streamed by Streamlit the same way `st.video` streams files.
 - **Add videos:** upload `.mp4`, `.avi`, or `.mov` files and click **Index**. Uploads are saved to `data/videos/`, then frames are extracted, encoded with CLIP, and detected with YOLO, the same as `extract` followed by `index`.
 - **Library:** every indexed video (including ones indexed from the command line) in a grid of thumbnails with its frame count, 4 per row and 8 per page (`LIBRARY_COLUMNS` and `LIBRARY_PER_PAGE` in `app.py`). When there is more than one page, arrows and the page number below the grid move between pages. Clicking a thumbnail (it has a play icon on top) opens the video in a large pop-up player; this works the same on the Home page. The **✕** at the top right of a video's card asks for confirmation, then removes its embeddings, frame metadata, and YOLO detections from the index and deletes the video file. Deleted videos cannot be restored. Only files in `data/videos/` are deleted; a video indexed from another folder is removed from the index but its file is left in place.
 
@@ -325,27 +337,27 @@ Every combination of prompt and cutoff, each with its own settings tuned jointly
 | query as typed | threshold per complexity level | 0.614 | 0.784 | 14/15 |
 | query as typed | relative (floor + margin) | 0.694 | 0.784 | 3/15 |
 | templates | threshold per complexity level | 0.628 | 0.777 | 14/15 |
-| **templates** | **relative (floor + margin)** — current | **0.705** | **0.799** | 10/15 |
+| **templates** | **relative (floor + margin)** — used | **0.705** | **0.799** | 10/15 |
 
 Templates help under either cutoff. The relative cutoff finds more, while the per-complexity thresholds reject more controls because they tune high (0.270–0.285). At the same rejection rate the relative cutoff still wins: with floor 0.28 it rejects 14/15 controls at F1 0.655, against 0.628.
 
-With the current settings (YOLO weight 0.03, floor 0.24, margin 0.045), per video:
+With the current settings (YOLO weight 0.03, floor 0.25, margin 0.040, stand-out 3.0), per video:
 
 | Video | Macro F1 | mAP | CLIP only: F1 / mAP | Index time (extract + CLIP + YOLO) | Per frame |
 | --- | --- | --- | --- | --- | --- |
-| 0 (heavy equipment) | 0.637 | 0.735 | 0.611 / 0.694 | 5.2 s (1.7 + 2.2 + 1.3) | 50 ms |
-| 1063 (husky) | 0.553 | 0.682 | 0.550 / 0.701 | 5.8 s (1.9 + 2.5 + 1.4) | 44 ms |
-| 609 (food) | 0.873 | 0.927 | 0.858 / 0.894 | 4.4 s (1.5 + 1.8 + 1.1) | 43 ms |
-| 1735 (travel vlog) | 0.698 | 0.880 | 0.684 / 0.853 | 4.8 s (1.5 + 2.1 + 1.2) | 43 ms |
-| **All four** | **0.704** | **0.818** | 0.690 / 0.797 | **20.2 s** for 450 frames | **45 ms** |
+| 0 (heavy equipment) | 0.525 | 0.735 | 0.591 / 0.694 | 5.2 s (1.7 + 2.2 + 1.3) | 50 ms |
+| 1063 (husky) | 0.501 | 0.682 | 0.482 / 0.701 | 5.8 s (1.9 + 2.5 + 1.4) | 44 ms |
+| 609 (food) | 0.877 | 0.927 | 0.877 / 0.894 | 4.4 s (1.5 + 1.8 + 1.1) | 43 ms |
+| 1735 (travel vlog) | 0.746 | 0.880 | 0.681 / 0.853 | 4.8 s (1.5 + 2.1 + 1.2) | 43 ms |
+| **All four** | **0.683** | **0.818** | 0.675 / 0.797 | **20.2 s** for 450 frames | **45 ms** |
 
-Macro precision over all four videos is 0.768 and recall 0.751. Mean temporal IoU is 0.607 (0.514, 0.435, 0.817, and 0.592 per video in the order above): ranking is good (mAP 0.818), and the IoU gap comes from broad queries keeping only the frames near their best one, and from clips splitting where a frame in the middle of a scene dips below the cutoff.
+Macro precision over all four videos is 0.772 and recall 0.685. Mean temporal IoU is 0.597: ranking is good (mAP 0.818), and the IoU gap comes from broad queries keeping only the frames near their best one, and from clips splitting where a frame in the middle of a scene dips below the cutoff.
 
-Index times were measured on an NVIDIA GeForce RTX 3050 Laptop GPU, with one frame sampled every 2 s. That indexes about 45 times faster than real time. YOLO adds about a quarter of the index time (1.1–1.4 s per video) for its +0.014 F1 and +0.021 mAP. Search time is not included.
+Index times were measured on an NVIDIA GeForce RTX 3050 Laptop GPU, with one frame sampled every 2 s. That indexes about 45 times faster than real time. YOLO adds about a quarter of the index time (1.1–1.4 s per video) for its +0.008 F1 and +0.021 mAP. Search time is not included.
 
-The food video is the easiest. Its segments are short, each shows one food up close, and the narration's topics change cleanly. It is also where YOLO helps most: its food classes appear in few frames each (pizza in 9 of 101, cake in 13) and are detected reliably. "slice of carrot cake on a plate" goes from F1 0.75 with CLIP alone to 1.00, and "potato chips in a glass bowl" from AP 0.64 to 1.00.
+The food video is the easiest. Its segments are short, each shows one food up close, and the narration's topics change cleanly. It is also where YOLO helps most: its food classes appear in few frames each (pizza in 9 of 101, cake in 13) and are detected reliably. "slice of carrot cake on a plate" goes from AP 0.81 with CLIP alone to 1.00, and "potato chips in a glass bowl" from AP 0.64 to 1.00.
 
-On the travel vlog, distinct scenes are found exactly: "man in a plaid shirt", "man wearing a blue beanie", "glass office building with a dinosaur sculpture", and "black and white photo of two men sitting" all score F1 1.00, and YOLO's traffic light class lifts "traffic lights" from F1 0.46 to 0.86. Its weak spot is look-alikes in a video full of similar stone. "large granite monument with four stone columns" scores F1 0.35 (AP 0.18): every frame of the cemetery shows grey stone monuments, and CLIP does not count columns. "red brick building" (precision 0.22) and "portrait of a man with a mustache" (0.25) also match similar-looking frames nearby. Broad queries lose recall as on the other videos: "cemetery" covers most of the video but returns 40% of it.
+On the travel vlog, distinct scenes are found exactly: "man in a plaid shirt", "man wearing a blue beanie", "glass office building with a dinosaur sculpture", and "black and white photo of two men sitting" all score F1 1.00, and YOLO's traffic light class lifts "traffic lights" from F1 0.46 to 0.86. Its weak spot is look-alikes in a video full of similar stone. "large granite monument with four stone columns" scores F1 0.33 (AP 0.18): every frame of the cemetery shows grey stone monuments, and CLIP does not count columns. Broad queries lose recall as on the other videos: "cemetery" covers most of the video but returns 31% of it.
 
 Compared with the per-complexity thresholds, the gain on the first two videos mostly goes to queries whose frames ranked well but were swamped at a fixed threshold:
 
@@ -365,36 +377,52 @@ The cost is recall on queries whose matches are spread over much of the video, b
 
 YOLO does little or harms when its class is everywhere (a person in 63 of 105 frames of sample 0) or often missed (a dog in only 43 of 133 frames of sample 1063, missing the husky seen from behind). Query words are matched to classes by keyword, so "gummy bears" maps to YOLO's `bear` (the animal); YOLO found no bears in sample 609, so it did no harm there.
 
-**Controls: 14 of 20 return nothing.** The ones that fail are near misses, not random:
+**Controls: 18 of 20 return nothing** (16 without the stand-out check, which rejects "man riding a bicycle" on the travel vlog and on sample 0). The two that still fail are near misses on the husky video, where the prompt really does stand out:
 
-- "man riding a bicycle" on the husky video: 43 frames, best score 0.308. The first-person shots moving along streets and paths look like riding to CLIP.
-- "man riding a bicycle" on the travel vlog: 25 frames, 0.271. The same mistake on the dashcam drive.
-- "excavator digging dirt" on the husky video: 12 frames, 0.281. The dog park and field are bare dirt.
-- "people swimming in a pool" on the husky video (0.259) and the food video (0.270, soda fizzing in a glass), and "man riding a bicycle" on sample 0 (0.260): 2 frames each.
+- "man riding a bicycle": 28 frames, best score 0.308, stand-out 4.2. The first-person shots moving along streets and paths look like riding to CLIP.
+- "excavator digging dirt": 4 frames, 0.281, stand-out 3.2. The dog park and field are bare dirt.
 
-No floor separates real queries from controls: the weakest real queries' best frames score about 0.25–0.28, while controls reach 0.308. The tuning uses only real queries, which never benefit from a higher floor, so it settles on the lowest floor that costs them nothing. At weight 0.03 and margin 0.045:
+The stand-out check also drops "man in a black jacket" and "man sitting on a bench" (which was never found, F1 0) in their own videos, so five real queries return nothing: those two, plus the three lost to the floor below.
 
-| Floor | F1, real queries | Controls returning nothing | Real queries that return nothing |
-| --- | --- | --- | --- |
-| **0.24** (current) | **0.704** | 14/20 | 0 |
-| 0.26 | 0.682 | 17/20 | 5 |
-| 0.28 | 0.663 | 19/20 | 7 |
-| 0.30 | 0.579 | 20/20 | 13 |
+No floor separates real queries from controls: the weakest real queries' best frames score about 0.25–0.28, while controls reach 0.308. At weight 0.03 and margin 0.040, each query scored on its own video (without the stand-out check; the evaluation's sweeps and tuning leave it out):
 
-A higher floor is the right choice when a wrong clip is worse than a missed one; the current floor favors finding every query.
+| Floor | Precision | F1, real queries | Controls returning nothing | Real queries that return nothing |
+| --- | --- | --- | --- | --- |
+| 0.24 | 0.797 | 0.697 | 14/20 | 0 |
+| **0.25** (current) | 0.776 | 0.688 | 16/20 | 3 |
+| 0.26 | 0.762 | 0.675 | 17/20 | 5 |
+| 0.28 | 0.748 | 0.652 | 19/20 | 7 |
+| 0.30 | 0.680 | 0.567 | 20/20 | 13 |
+
+Scored on its own video, a higher floor only removes results, so precision falls too: a query that returns nothing counts as precision 0. The three queries lost at 0.25 are one-word ones whose best frames score close to the floor: "women" (0.258), "trees" (0.249), and "tunnel" (0.281, where the narrower margin leaves a single frame, too few for a clip). Across a library the floor pays off, as the next section shows.
+
+**Precision across videos.** The app searches every indexed video at once, which the per-video scores above do not measure: a query can also return frames from a video that never shows it. Searching each query over all four videos together, with every frame outside the query's own video counted as a false positive (strict, since a few generic queries such as "trees" do appear in more than one video), and the video margin (`VIDEO_MARGIN`, `0.02`) on:
+
+| Floor | Margin | Precision | Recall | F1 | Real queries that return nothing | Controls that return clips |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0.24 | 0.045 | 0.693 | 0.720 | 0.653 | 0 | 16/20 |
+| **0.25** | **0.040** (current) | **0.736** | 0.682 | **0.657** | 0 | **12/20** |
+| 0.25 | 0.035 | 0.748 | 0.653 | 0.647 | 1 | 12/20 |
+| 0.26 | 0.040 | 0.720 | 0.665 | 0.641 | 2 | 12/20 |
+
+With the stand-out check added, precision rises to 0.749 and F1 to 0.666 (recall 0.667; two real queries return nothing). Stand-out 2.5 changes nothing measurable and 3.5 drops six real queries (F1 0.617), so search uses 3.0. Controls that return clips stay at 12/20 in this table because several controls are, by design, content from another evaluation video ("excavator digging dirt" is a control for the husky video but appears in the heavy-equipment video), and finding them there is correct.
+
+On a separate check of every (query, video) pair, whether the video's best frame passes, the stand-out check at 3.0 keeps 53 of 57 real matches while the wrong videos that pass fall from 84 of 191 (floor only) to 27, and controls from 6 of 20 to 2.
+
+Floor 0.25 and margin 0.040 cut false positives across videos (precision 0.693 → 0.736, four fewer controls returning clips) at the same F1, which is why search uses them; the F1-tuned 0.24 and 0.045 find a little more within a single video. Higher floors reject no more controls, and requiring 3 frames per clip instead of 2 drops precision to about 0.52, because short real moments disappear. Turning the video margin off drops precision to 0.43, and tightening it to 0.01 drops the right video for more queries.
 
 The cross-video check (macro F1; settings tuned on the other three videos, scored on the one left out):
 
 | Video | Current settings | Tuned on the other videos | Tuned on itself |
 | --- | --- | --- | --- |
-| 0 | 0.637 | 0.568 | 0.666 |
-| 1063 | 0.553 | 0.345 | 0.556 |
-| 609 | 0.873 | 0.853 | 0.930 |
-| 1735 | 0.698 | 0.698 | 0.814 |
+| 0 | 0.525 | 0.568 | 0.666 |
+| 1063 | 0.501 | 0.345 | 0.556 |
+| 609 | 0.877 | 0.853 | 0.930 |
+| 1735 | 0.746 | 0.698 | 0.814 |
 
-Tuning on the first three videos lands exactly on the current settings, and they carry over to the travel vlog with no loss. Tuned on any three videos, the floor and margin stay close to the current values (0.24–0.25 and 0.045–0.050). The YOLO weight is not stable: tuned without sample 1063 it lands on 0.15, which drops sample 1063 to 0.345, since YOLO misses the husky in most of its frames.
+Tuned for F1 on any three videos, the floor and margin stay close together (0.24–0.25 and 0.045–0.050). The YOLO weight is not stable: tuned without sample 1063 it lands on 0.15, which drops sample 1063 to 0.345, since YOLO misses the husky in most of its frames.
 
-Joint tuning over all four videos finds weight 0.06, floor 0.25, margin 0.050 slightly ahead (F1 0.709 against 0.704), but with a lower mAP (0.814 against 0.818) and fewer controls rejected (13/20 against 14/20). The gap is within what a few queries change, so the current settings are kept. With 57 queries on four videos, treat the tuned values as a reasonable default rather than a general result.
+Joint tuning for F1 within each video finds weight 0.06, floor 0.25, margin 0.050 (F1 0.709, mAP 0.814, 13/20 controls), against 0.688, 0.818, and 16/20 for the current floor and margin (without the stand-out check), which are chosen for precision across videos instead. With 57 queries on four videos, treat the tuned values as a reasonable default rather than a general result.
 
 Results are saved to `data/eval/results/`:
 
@@ -429,6 +457,7 @@ data/processed/metadata.db   # SQLite frame metadata
 data/index/                  # FAISS index + 512-d embeddings
 data/models/                 # downloaded YOLO weights
 data/eval/                   # evaluation videos, index, queries, and results
+data/reference/              # reference frame embeddings for the stand-out check
 app.py                       # Streamlit GUI: upload, index, search, and play clips
 src/video_processor.py       # OpenCV ingest and sampling
 src/database.py              # SQLite frame metadata
@@ -437,6 +466,7 @@ src/object_detector.py       # YOLO object detection and frame re-reading
 src/index_builder.py         # FAISS index construction and cleanup
 src/clip_grouping.py         # group matching frames into clips
 src/search.py                # query → CLIP text (prompt templates) + YOLO classes → frame scores → clips (relative cutoff)
+src/reference.py             # builds and loads the reference frames for the stand-out check
 src/evaluate.py              # precision / recall evaluation and floor / margin / YOLO weight tuning on FineVideo
 src/main.py                  # CLI (extract | index | search)
 src/video_download.py        # downloads a sample video from Hugging Face FineVideo

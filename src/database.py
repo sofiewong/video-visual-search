@@ -428,6 +428,22 @@ def get_video_frame_records(video_id: str) -> list[dict]:
     return [json.loads(row["metadata_json"]) for row in rows]
 
 
+def get_detected_classes(min_confidence: float = 0.0) -> dict[str, int]:
+    """
+    Every class YOLO detected at or above min_confidence, with the number of
+    frames it appears in, most frequent first.
+    """
+    with get_connection() as conn:
+        rows = conn.execute("""
+            SELECT class_name, COUNT(DISTINCT frame_id) AS frames
+            FROM detections
+            WHERE confidence >= ?
+            GROUP BY class_name
+            ORDER BY frames DESC, class_name
+        """, (float(min_confidence),)).fetchall()
+    return {row["class_name"]: int(row["frames"]) for row in rows}
+
+
 def get_class_confidences(
     class_names: list[str],
     min_confidence: float = 0.0,

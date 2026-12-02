@@ -275,6 +275,33 @@ def test_search_query_cutoff_is_per_video(tmp_path: Path) -> None:
     assert [v["video_filename"] for v in videos] == ["ride.mp4"]
 
 
+def test_standing_out_compares_with_reference() -> None:
+    records = [asdict(make_record("a", 0)), asdict(make_record("a", 60)), asdict(make_record("b", 0))]
+    reference = np.array([0.1, 0.2, 0.3, 0.2, 0.1, 0.3])  #mean 0.2, std about 0.082
+    #a's best (0.5) is about 3.7 std above; b's (0.3) about 1.2
+    assert search.standing_out(records, np.array([0.5, 0.1, 0.3]), reference, 3.0) == {"a"}
+    assert search.standing_out(records, np.array([0.5, 0.1, 0.3]), reference, 1.0) == {"a", "b"}
+
+
+def test_search_query_drops_videos_that_do_not_stand_out(
+    index_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    #"x" encodes to e1, so the query scores 1.0 on the cat frames
+    assert search_query("x", index_dir=index_dir, encoder=FakeEncoder())
+
+    #reference frames that score the query 0.0 and 0.2: 1.0 stands far out
+    reference = np.stack([unit(2), unit(1) * 0.2 + unit(2) * np.sqrt(0.96)])
+    monkeypatch.setattr(search, "load_reference_embeddings", lambda *args, **kwargs: reference)
+    assert search_query("x", index_dir=index_dir, encoder=FakeEncoder())
+
+    #reference frames that score it 1.0 and 0.98: nothing stands out
+    reference = np.stack([unit(1), unit(1) * 0.98 + unit(2) * np.sqrt(1 - 0.98**2)])
+    monkeypatch.setattr(search, "load_reference_embeddings", lambda *args, **kwargs: reference)
+    assert search_query("x", index_dir=index_dir, encoder=FakeEncoder()) == []
+    #the check can be turned off
+    assert search_query("x", index_dir=index_dir, encoder=FakeEncoder(), min_stand_out=None)
+
+
 def test_encode_query_averages_prompt_templates() -> None:
     class RecordingEncoder(FakeEncoder):
         def __init__(self):

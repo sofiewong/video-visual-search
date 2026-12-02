@@ -13,22 +13,33 @@ import numpy as np
 
 from src.index_builder import INDEX_FILENAME
 from src.database import get_all_frame_metadata, get_class_confidences
+from src.reference import load_reference_embeddings
 
 # A frame matches a query when its score is within MATCH_MARGIN of the best
 # frame of its video, and at least SCORE_FLOOR. CLIP scores sit on a
 # different scale for every query, so a cutoff relative to the best frame
 # fits each query; the floor keeps a video that does not show the query at
-# all from returning its least-bad frames. Tuned together with YOLO_WEIGHT
-# for the best macro F1 over the four evaluation videos
-# (`python -m src.evaluate --skip 0 1063 609 1735`; run it to retune).
-SCORE_FLOOR = 0.24
-MATCH_MARGIN = 0.045
+# all from returning its least-bad frames. Chosen for precision when every
+# query is searched across all four evaluation videos at once, which is how
+# the app searches a library: compared with the F1-tuned 0.24 / 0.045, it
+# returns fewer false positives at the same F1
+# (`python -m src.evaluate --skip 0 1063 609 1735` retunes within each video).
+SCORE_FLOOR = 0.25
+MATCH_MARGIN = 0.040
 # A video is only returned when its best frame is within VIDEO_MARGIN of the
 # best frame across all videos. With many videos indexed, some clear the
 # floor by chance; this drops them whenever another video matches clearly
 # better, while a query no video matches well still returns its best videos.
 # The evaluation scores each query on its own video, so it turns this off.
 VIDEO_MARGIN = 0.02
+# A video is only returned when its best frame's CLIP score stands out from
+# how the query scores on the fixed reference frames (src/reference.py): at
+# least MIN_STAND_OUT standard deviations above their mean. A prompt the video
+# does not show still has a best frame, but it does not stand out. Measured
+# on the four evaluation videos, 3.0 keeps 53 of 57 real matches and drops
+# wrong videos from 44% to 14% and controls from 6 to 2 of 20. Skipped when
+# the reference set has not been built (python -m src.reference).
+MIN_STAND_OUT = 3.0
 
 # Templates the query is placed in before CLIP encodes it. Their averaged
 # embedding matches frames better than the bare query, since CLIP was
@@ -65,6 +76,10 @@ STOPWORDS = frozenset({
 YOLO_WEIGHT = 0.03
 # Lowest YOLO confidence that counts as the object being in a frame
 YOLO_MIN_CONFIDENCE = 0.25
+# Lowest YOLO confidence that counts in Objects search (search_objects),
+# where detections are the whole result rather than a small bonus, so less
+# certain detections are left out to avoid false positives
+OBJECT_SEARCH_MIN_CONFIDENCE = 0.5
 
 # Query words that name each COCO class YOLO detects. Classes not listed are
 # matched by their own name and its plural. "orange" only matches as
@@ -218,6 +233,26 @@ def match_thresholds(
     }
 
 
+def standing_out(
+    records: list[dict],
+    clip_scores: np.ndarray,
+    reference_scores: np.ndarray,
+    min_stand_out: float = MIN_STAND_OUT,
+) -> set[str]:
+    """
+    Videos whose best CLIP score is at least min_stand_out standard deviations
+    above the query's mean score on the reference frames.
+    """
+    mean, std = float(reference_scores.mean()), float(reference_scores.std())
+    best: dict[str, float] = {}
+    for record, score in zip(records, clip_scores):
+        video_id = record["video_id"]
+        best[video_id] = max(best.get(video_id, float("-inf")), float(score))
+    if std <= 0:
+        return set(best)
+    return {video_id for video_id, top in best.items() if (top - mean) / std >= min_stand_out}
+
+
 def query_classes(query: str) -> list[str]:
     """
     COCO classes named in the query, in order of appearance. Two-word
@@ -259,6 +294,24 @@ def yolo_scores(
     return scores / len(classes)
 
 
+def frames_with_classes(
+    classes: list[str],
+    num_frames: int,
+    min_confidence: float = YOLO_MIN_CONFIDENCE,
+) -> np.ndarray:
+    """
+    Mask in FAISS vector order of the frames where YOLO detected every one of
+    these classes at or above min_confidence (every frame when classes is empty).
+    """
+    if not classes:
+        return np.ones(num_frames, dtype=bool)
+    found = np.zeros(num_frames, dtype=np.int32)
+    for faiss_id, _, _ in get_class_confidences(list(classes), min_confidence):
+        if faiss_id < num_frames:
+            found[faiss_id] += 1
+    return found == len(set(classes))
+
+
 def combine_scores(clip_scores: np.ndarray, object_scores: np.ndarray, weight: float) -> np.ndarray:
     """Add the weighted YOLO score to each frame's CLIP score."""
     return clip_scores + weight * object_scores
@@ -290,6 +343,7 @@ def search_query(
     floor: float = SCORE_FLOOR,
     margin: float = MATCH_MARGIN,
     video_margin: float = VIDEO_MARGIN,
+    min_stand_out: float | None = MIN_STAND_OUT,
 ) -> list[dict]:
     """
     Encode query with CLIP and return the top matching videos.
@@ -302,6 +356,11 @@ def search_query(
     fixed cutoff. When the query names COCO objects, each frame's score is
     its CLIP similarity plus yolo_weight (default YOLO_WEIGHT; 0 for CLIP
     only) times its YOLO score.
+
+    Without a fixed threshold, a video is also dropped when its best CLIP
+    score does not stand out from the reference frames by min_stand_out
+    standard deviations (None or 0 turns this off, as does a missing
+    reference set).
     """
     if not query or not query.strip():
         raise ValueError("Query text must be non-empty.")
@@ -339,6 +398,7 @@ def search_query(
         )
     # Compute cosine similarity against every frame (inner product since embeddings are L2 normalized)
     scores = embeddings @ text_vector[0]
+    clip_scores = scores
 
     #boost frames where YOLO found the objects the query names
     if yolo_weight is None:
@@ -351,12 +411,48 @@ def search_query(
     cutoff = threshold if threshold is not None else match_thresholds(
         records, scores, floor, margin, video_margin)
 
+    #drop videos whose best frame does not stand out from the reference frames
+    reference = load_reference_embeddings() if threshold is None and min_stand_out else None
+    if reference is not None:
+        keep = standing_out(records, clip_scores, reference @ text_vector[0], min_stand_out)
+        cutoff = {video_id: (value if video_id in keep else float("inf"))
+                  for video_id, value in cutoff.items()}
+
     # Group high-scoring frames into time ranges
     clips = find_clips(records, scores, cutoff)
 
     videos = group_clips_by_video(clips)[:top_k]
     for video in videos:
         video["objects"] = classes if yolo_weight else []
+    return videos
+
+
+def search_objects(
+    classes: list[str],
+    index_dir: str | Path = "data/index",
+    top_k: int = 5,
+    min_confidence: float = OBJECT_SEARCH_MIN_CONFIDENCE,
+) -> list[dict]:
+    """
+    Search by YOLO objects alone, with no text query: every moment where
+    YOLO detected all of these classes at or above min_confidence. A frame's
+    score is its mean confidence over the classes. Frames are grouped into
+    clips the same way as search_query, and videos are ranked by their best
+    clip.
+    """
+    if not classes:
+        raise ValueError("Choose at least one object.")
+    if top_k <= 0:
+        raise ValueError("top_k must be a positive integer.")
+    _, records = load_faiss_index(Path(index_dir))
+    num_frames = len(records)
+    keep = frames_with_classes(classes, num_frames, min_confidence)
+    scores = np.where(keep, yolo_scores(classes, num_frames, min_confidence), -np.inf)
+    # every kept frame scores at least min_confidence, so all of them match
+    clips = find_clips(records, scores, threshold=min_confidence)
+    videos = group_clips_by_video(clips)[:top_k]
+    for video in videos:
+        video["objects"] = list(classes)
     return videos
 
 

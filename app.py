@@ -25,7 +25,7 @@ from src.index_builder import (
     remove_deleted_videos,
     remove_videos,
 )
-from src.search import search_query
+from src.search import OBJECT_SEARCH_MIN_CONFIDENCE, search_objects, search_query
 from src.video_processor import (
     SUPPORTED_EXTENSIONS,
     VideoProcessingError,
@@ -73,6 +73,9 @@ SEARCH_LAYOUTS = {
     "2x4": {"label": ":material/grid_view:", "rows": 2, "columns": 4, "fixed_height": 625},
 }
 DEFAULT_SEARCH_LAYOUT = "1x3"
+# The two ways to search, picked with the toggle next to the Search title:
+# a sentence (CLIP, with a small YOLO boost) or YOLO objects alone (no prompt)
+SEARCH_MODES = {"sentence": ":material/notes: Sentence", "objects": ":material/sell: Objects"}
 # The most videos a search returns
 SEARCH_MAX_RESULTS = 1000
 # Videos per page in the Library, and per row (Home and Search use GRID_COLUMNS)
@@ -486,6 +489,11 @@ st.set_page_config(page_title="Video Visual Search", layout="wide")
 st.markdown(f"""<style>
   [data-testid^="stBaseButton-primary"],
   [data-testid^="stBaseButton-primary"] * {{ color: {TEXT_ON_HIGHLIGHT} !important; font-weight: 700; }}
+  /* chosen items in a multiselect (the Contains filter) also take primaryColor:
+     dark grey with white text instead, so they are readable */
+  [data-testid="stMultiSelectTagsContainer"] [data-tag] {{ background-color: #3d3d3d !important; }}
+  [data-testid="stMultiSelectTagsContainer"] [data-tag],
+  [data-testid="stMultiSelectTagsContainer"] [data-tag] * {{ color: #fafafa !important; }}
   /* blocks that only hold CSS (like this one) take no space, so they don't
      add gaps that push the page down by different amounts on each page */
   [data-testid="stMain"] [data-testid="stElementContainer"]:has(style):not(:has(p, h1, h2, h3, img, button, .clip-bar)) {{
@@ -716,20 +724,52 @@ elif page == "Search":
     # its rows fit in the window
     layout = SEARCH_LAYOUTS[st.session_state.setdefault("search_layout", DEFAULT_SEARCH_LAYOUT)]
     fit_rows(layout["fixed_height"], rows=layout["rows"])
-    st.title("Search")
-    with st.form("search"):
-        # one row: the text box, with the Search button right next to it
-        row = st.container(horizontal=True, vertical_alignment="bottom", gap="small")
-        query = row.text_input("Find this moment", placeholder="e.g. a dog drinking from a water fountain")
-        submitted = row.form_submit_button("Search", type="primary", key="search_button")
+    # "Search" with the Sentence / Objects toggle on the right; switching
+    # clears the results of the other mode
+    title, mode_toggle = st.columns([3, 1], vertical_alignment="center")
+    title.title("Search")
+    mode = mode_toggle.container(horizontal_alignment="right").segmented_control(
+        "Search by", list(SEARCH_MODES), key="search_mode", required=True, default="sentence",
+        format_func=SEARCH_MODES.get, label_visibility="collapsed",
+        on_change=lambda: st.session_state.update(results=None),
+        help="Search by a sentence (CLIP and YOLO), or by YOLO objects alone",
+    )
 
-    def run_search(text: str) -> None:
+    if mode == "sentence":
+        with st.form("search"):
+            # one row: the text box, with the Search button right next to it
+            row = st.container(horizontal=True, vertical_alignment="bottom", gap="small")
+            query = row.text_input("Find this moment", placeholder="e.g. a dog drinking from a water fountain")
+            submitted = row.form_submit_button("Search", type="primary", key="search_button")
+        wanted = query.strip()
+    else:
+        # objects YOLO found in the indexed videos, most frequent first
+        # (counted at the confidence Objects search uses, so the counts match it)
+        detected = database.get_detected_classes(OBJECT_SEARCH_MIN_CONFIDENCE)
+        with st.form("search_objects"):
+            row = st.container(horizontal=True, vertical_alignment="bottom", gap="small")
+            objects = row.multiselect(
+                "Find these objects", list(detected), placeholder="Choose objects YOLO detected",
+                format_func=lambda name: f"{name} ({detected[name]} frames)",
+                help="Find clips containing chosen object(s)",
+            )
+            submitted = row.form_submit_button("Search", type="primary", key="search_objects_button")
+        wanted = objects
+
+    def run_search(mode: str, wanted: str | list[str]) -> None:
         """Search and keep every matching video in session_state, best first, from page 1."""
         try:
-            st.session_state.results = search_query(
-                text, index_dir=INDEX_DIR, top_k=SEARCH_MAX_RESULTS, encoder=get_encoder()
-            )
-            st.session_state.query = text
+            if mode == "sentence":
+                st.session_state.results = search_query(
+                    wanted, index_dir=INDEX_DIR, top_k=SEARCH_MAX_RESULTS, encoder=get_encoder()
+                )
+                st.session_state.query = f'"{wanted}"'
+            else:
+                st.session_state.results = search_objects(
+                    wanted, index_dir=INDEX_DIR, top_k=SEARCH_MAX_RESULTS
+                )
+                st.session_state.query = ", ".join(wanted)
+            st.session_state.results_mode = mode
             st.session_state.search_page = 1
         except FileNotFoundError:
             st.session_state.results = None
@@ -738,8 +778,8 @@ elif page == "Search":
             st.session_state.results = None
             st.error(str(exc))
 
-    if submitted and query.strip():
-        run_search(query.strip())
+    if submitted and wanted:
+        run_search(mode, wanted)
 
     # results are kept in session_state so clicking a clip or changing page
     # does not clear them
@@ -754,8 +794,10 @@ elif page == "Search":
             on_change=keep_first_result_visible, label_visibility="collapsed",
             help="Layout: one row of 3, or two rows of 4",
         )
+        by_objects = st.session_state.get("results_mode") == "objects"
         if not results:
-            st.info(f'No matches for "{st.session_state.query}".')
+            st.info(f"No matches containing all of: {st.session_state.query}." if by_objects
+                    else f"No matches for {st.session_state.query}.")
         # per page: the layout's rows x columns, in the same cards as the
         # Library, with the matched clips highlighted on a time bar under
         # each thumbnail
@@ -765,8 +807,10 @@ elif page == "Search":
         shown = results[(current - 1) * per_page:current * per_page]
         video_grid(
             {v["video_id"]: Path(v.get("video_path") or v["video_filename"]) for v in shown},
-            {v["video_id"]: f"{len(v['clips'])} clip{'s' if len(v['clips']) != 1 else ''} · best {v['score']:.3f}"
-                            + (f" · YOLO: {', '.join(v['objects'])}" if v["objects"] else "")
+            {v["video_id"]: f"{len(v['clips'])} clip{'s' if len(v['clips']) != 1 else ''} · "
+                            + (f"confidence {v['score']:.2f}" if by_objects else
+                               f"best {v['score']:.3f}"
+                               + (f" · YOLO: {', '.join(v['objects'])}" if v["objects"] else ""))
              for v in shown},
             deletable=False,
             clips={v["video_id"]: v["clips"] for v in shown},
