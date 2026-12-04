@@ -315,9 +315,10 @@ def props_to_queries(metadata: dict) -> list[dict]:
             #skip placeholders such as "No specific props."
             if not name or name.lower().startswith(("no ", "none")):
                 continue
-            timestamp = prop.get("timestamp", {})
-            start = timestamp.get("start_timestamp", "")
-            end = timestamp.get("end_timestamp", "")
+            #some annotations have no timestamp, or null values in it
+            timestamp = prop.get("timestamp") or {}
+            start = timestamp.get("start_timestamp") or ""
+            end = timestamp.get("end_timestamp") or ""
             try:
                 if parse_timestamp(end) <= parse_timestamp(start):
                     continue

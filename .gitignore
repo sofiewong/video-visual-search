@@ -20,6 +20,7 @@ data/models/
 *.pt
 
 data/eval/
+data/eval_auto/
 
 # Office lock files left while a document is open
 ~$*

@@ -442,13 +442,43 @@ data/eval/results/
   clips/                            # predicted / expected clips per query
 ```
 
+### Shard evaluation
+
+`src/evaluate_auto.py` checks search on many more videos, with queries taken from FineVideo's own annotations instead of written by hand:
+
+```bash
+python -m src.evaluate_auto              # shard 100 (33 videos)
+python -m src.evaluate_auto --shard 200
+```
+
+It downloads one FineVideo shard (33 videos, about 540 MB), saves each video with its annotations in `data/eval_auto/videos/`, and indexes them all together in `data/eval_auto/`, so every query is searched across the whole shard as in the app. FineVideo describes each video in timestamped scenes: the **props** seen in each part ("Construction site in the background with excavator, dump truck, and bulldozer.") and the **activities** ("Sara explains her prior exposure to heavy equipment."). Every prop becomes a query, and so does every activity that describes something visible: activities about speech ("explains", "talks about", "monologue") are dropped, and character names are replaced with "a person" ("Johnny and Danny put on ties" → "two people put on ties"), since CLIP cannot know who Danny is. The frames inside an annotation's time span are its relevant frames. Shards holding the hand-annotated samples (0, 18, 32, 52) or the reference frames (144, 149) are refused.
+
+These labels are machine-made and coarse: a span covers a whole activity, so the prop may only be on screen for part of it, and a prop seen outside its span, or in another video, is not labelled there. Generic props ("Cell phone", "Microphone", "Marker") appear in many videos of a shard but are labelled in one. Precision against them understates search, so the report leads with ranking metrics, and the thresholds are still tuned on the hand-annotated videos only.
+
+On shard 100 (33 videos in 8 categories, 4,842 frames, 351 queries: 189 props and 162 activities):
+
+| Queries | n | Own video ranked first | Own video in top 5 | mAP in own video | Random mAP |
+|---|---|---|---|---|---|
+| All | 351 | **0.675** | 0.855 | 0.309 | 0.123 |
+| Props | 189 | 0.556 | 0.778 | 0.384 | |
+| Activities | 162 | 0.815 | 0.944 | 0.222 | |
+| Simple | 92 | 0.500 | 0.739 | 0.365 | |
+| Moderate | 84 | 0.631 | 0.845 | 0.341 | |
+| Complex | 175 | 0.789 | 0.920 | 0.264 | |
+
+Choosing a random video would rank the right one first 3% of the time (1 of 33). Finding the right video is the strong part: the query's own video is ranked first for two thirds of the queries and is in the top five for 86%. Longer, more specific prompts find their video more often (complex 0.789 vs simple 0.500), because short props such as "Binder" or "White paper" also appear, unlabelled, in other videos. Locating the moment inside the video is weaker against these labels: mAP 0.309, 2.5 times random, and the best frame is inside the span for 31% of queries. CLIP alone gives nearly the same numbers (own video first for 0.672, mAP 0.307), since only 96 of the queries name a COCO object.
+
+With every cutoff on (as the app runs), search returns the query's own video for 74% of queries and 1.1 other videos on average; frame-level F1 is 0.161 and IoU 0.116. These are far below the hand-annotated results (F1 0.683), largely because of the coarse spans and missing labels above, so read them as a lower bound rather than as search quality.
+
+Results are saved to `data/eval_auto/results/results_shard0100.json`, with every query's scores.
+
 ## Tests
 
 ```bash
 python -m pytest tests -q
 ```
 
-The tests cover every module except `video_download.py` and `evaluate.py`. They use a fake CLIP encoder and a fake YOLO detector, so no model weights are downloaded, and each test uses its own temporary SQLite database, so `data/processed/metadata.db` is never touched.
+The tests cover every module except `video_download.py` and `evaluate.py` (`evaluate_auto.py` is covered for its query generation only). They use a fake CLIP encoder and a fake YOLO detector, so no model weights are downloaded, and each test uses its own temporary SQLite database, so `data/processed/metadata.db` is never touched.
 
 Indexing real frames requires `torch`, `openai-clip`, `faiss-cpu`, and `ultralytics` (see `requirements.txt`). The first CLIP run downloads ViT-B/32 weights, and the first YOLO run downloads `yolo11s.pt` to `data/models/`.
 
@@ -461,6 +491,7 @@ data/processed/metadata.db   # SQLite frame metadata
 data/index/                  # FAISS index + 512-d embeddings
 data/models/                 # downloaded YOLO weights
 data/eval/                   # evaluation videos, index, queries, and results
+data/eval_auto/              # shard evaluation: one FineVideo shard, its index, and results
 data/reference/              # reference frame embeddings for the stand-out check
 app.py                       # Streamlit GUI: upload, index, search, and play clips
 src/video_processor.py       # OpenCV ingest and sampling
@@ -472,6 +503,7 @@ src/clip_grouping.py         # group matching frames into clips
 src/search.py                # query → CLIP text (prompt templates) + YOLO classes → frame scores → clips (relative cutoff)
 src/reference.py             # builds and loads the reference frames for the stand-out check
 src/evaluate.py              # precision / recall evaluation and floor / margin / YOLO weight tuning on FineVideo
+src/evaluate_auto.py         # shard evaluation with queries generated from FineVideo's annotations
 src/main.py                  # CLI (extract | index | search)
 src/video_download.py        # downloads a sample video from Hugging Face FineVideo
 tests/

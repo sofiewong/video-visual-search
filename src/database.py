@@ -63,6 +63,12 @@ def _create_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_video_timestamp
         ON frames (video_id, timestamp_sec)
     """)
+    #index for joining detections to frames: without it, looking up a common
+    #class such as person scans every frame once per detection
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_frames_frame_id
+        ON frames (frame_id)
+    """)
 
     #YOLO objects of each frame, keyed by frame_id since faiss_id is
     #renumbered when videos are deleted
