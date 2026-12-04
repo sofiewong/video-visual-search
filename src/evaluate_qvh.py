@@ -40,6 +40,7 @@ import numpy as np
 
 import src.database as database
 from src.evaluate import (
+    SAMPLE_INTERVAL_SEC,
     SWEEP_YOLO_WEIGHTS,
     CachedTextEncoder,
     MaskCache,
@@ -51,8 +52,7 @@ from src.evaluate import (
     temporal_iou,
     use_eval_database,
 )
-from src.evaluate_auto import index_videos
-from src.index_builder import EMBEDDING_FILENAME
+from src.index_builder import EMBEDDING_FILENAME, build_index, load_unindexed_records
 from src.object_detector import DEFAULT_MODEL
 from src.reference import load_reference_embeddings
 from src.search import (
@@ -68,7 +68,7 @@ from src.search import (
     search_query,
     yolo_scores,
 )
-from src.video_processor import make_video_id
+from src.video_processor import VideoProcessingError, make_video_id, process_video
 
 QVH_DIR = Path("data/qvh")
 DEFAULT_VIDEOS = 120
@@ -152,6 +152,29 @@ def window_iou(a: tuple[float, float], b: tuple[float, float]) -> float:
     overlap = max(0.0, min(a[1], b[1]) - max(a[0], b[0]))
     union = (a[1] - a[0]) + (b[1] - b[0]) - overlap
     return overlap / union if union > 0 else 0.0
+
+
+def index_videos(eval_dir: Path, videos: list[tuple[Path, dict]],
+                 yolo_model: str = DEFAULT_MODEL) -> list[tuple[Path, dict]]:
+    """Extract and index every video not indexed yet. Returns the videos that are indexed."""
+    frames_dir = eval_dir / "frames"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    new = 0
+    for path, _ in videos:
+        if database.is_video_indexed(make_video_id(path)):
+            continue
+        try:
+            video, records = process_video(path, frames_dir, SAMPLE_INTERVAL_SEC)
+        except VideoProcessingError as exc:
+            print(f"  Skipped {path.name}: {exc}")
+            continue
+        database.replace_video_metadata(video.video_id, records)
+        new += len(records)
+    if new:
+        print(f"Extracted {new} frames; indexing...")
+        build_index(records=load_unindexed_records(), index_dir=eval_dir / "index",
+                    frames_dir=frames_dir, yolo_model=yolo_model)
+    return [(path, meta) for path, meta in videos if database.is_video_indexed(make_video_id(path))]
 
 
 def evaluate_qvh(qvh_dir: Path, videos: list[Path], annotations: dict[str, list[dict]],
