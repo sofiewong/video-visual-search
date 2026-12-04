@@ -1,0 +1,81 @@
+[
+  {
+    "object": "bowl",
+    "detected_frames": 49,
+    "ranges": [
+      [
+        "00:01:35.500",
+        "00:03:02.500"
+      ],
+      [
+        "00:03:19.500",
+        "00:03:30.500"
+      ]
+    ]
+  },
+  {
+    "object": "cup",
+    "detected_frames": 38,
+    "ranges": [
+      [
+        "00:00:00.000",
+        "00:00:22.500"
+      ],
+      [
+        "00:00:29.500",
+        "00:00:36.500"
+      ],
+      [
+        "00:03:31.500",
+        "00:04:06.500"
+      ]
+    ]
+  },
+  {
+    "object": "person",
+    "detected_frames": 23,
+    "ranges": []
+  },
+  {
+    "object": "knife",
+    "detected_frames": 10,
+    "ranges": [
+      [
+        "00:00:45.500",
+        "00:01:30.500"
+      ]
+    ]
+  },
+  {
+    "object": "potted plant",
+    "detected_frames": 6,
+    "ranges": []
+  },
+  {
+    "object": "cake",
+    "detected_frames": 4,
+    "ranges": [
+      [
+        "00:04:07.500",
+        "00:04:12.500"
+      ]
+    ]
+  },
+  {
+    "object": "broccoli",
+    "detected_frames": 3,
+    "ranges": []
+  },
+  {
+    "object": "horse",
+    "ranges": []
+  },
+  {
+    "object": "airplane",
+    "ranges": []
+  },
+  {
+    "object": "elephant",
+    "ranges": []
+  }
+]

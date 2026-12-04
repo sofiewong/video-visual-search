@@ -1,0 +1,96 @@
+[
+  {
+    "object": "car",
+    "detected_frames": 23,
+    "ranges": [
+      [
+        "00:00:27.500",
+        "00:00:38.500"
+      ]
+    ]
+  },
+  {
+    "object": "person",
+    "detected_frames": 22,
+    "ranges": [
+      [
+        "00:00:00.000",
+        "00:00:06.500"
+      ],
+      [
+        "00:00:11.500",
+        "00:00:14.500"
+      ],
+      [
+        "00:01:21.500",
+        "00:01:34.500"
+      ],
+      [
+        "00:01:51.500",
+        "00:02:00.500"
+      ]
+    ]
+  },
+  {
+    "object": "tie",
+    "detected_frames": 6,
+    "ranges": [
+      [
+        "00:01:21.500",
+        "00:01:34.500"
+      ]
+    ]
+  },
+  {
+    "object": "toilet",
+    "detected_frames": 4,
+    "ranges": []
+  },
+  {
+    "object": "traffic light",
+    "detected_frames": 4,
+    "ranges": [
+      [
+        "00:00:27.500",
+        "00:00:34.500"
+      ]
+    ]
+  },
+  {
+    "object": "chair",
+    "detected_frames": 3,
+    "ranges": [
+      [
+        "00:01:21.500",
+        "00:01:26.500"
+      ]
+    ]
+  },
+  {
+    "object": "boat",
+    "detected_frames": 2,
+    "ranges": []
+  },
+  {
+    "object": "truck",
+    "detected_frames": 2,
+    "ranges": [
+      [
+        "00:00:37.500",
+        "00:00:38.500"
+      ]
+    ]
+  },
+  {
+    "object": "horse",
+    "ranges": []
+  },
+  {
+    "object": "airplane",
+    "ranges": []
+  },
+  {
+    "object": "elephant",
+    "ranges": []
+  }
+]

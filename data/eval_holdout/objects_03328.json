@@ -1,0 +1,93 @@
+[
+  {
+    "object": "person",
+    "detected_frames": 187,
+    "ranges": [
+      [
+        "00:00:01.500",
+        "00:00:06.500"
+      ],
+      [
+        "00:00:11.500",
+        "00:06:12.500"
+      ]
+    ]
+  },
+  {
+    "object": "frisbee",
+    "detected_frames": 63,
+    "ranges": []
+  },
+  {
+    "object": "bird",
+    "detected_frames": 34,
+    "ranges": []
+  },
+  {
+    "object": "baseball bat",
+    "detected_frames": 13,
+    "ranges": []
+  },
+  {
+    "object": "truck",
+    "detected_frames": 11,
+    "ranges": [
+      [
+        "00:05:51.500",
+        "00:06:12.500"
+      ]
+    ]
+  },
+  {
+    "object": "boat",
+    "detected_frames": 9,
+    "ranges": []
+  },
+  {
+    "object": "dog",
+    "detected_frames": 5,
+    "ranges": []
+  },
+  {
+    "object": "surfboard",
+    "detected_frames": 4,
+    "ranges": []
+  },
+  {
+    "object": "chair",
+    "detected_frames": 3,
+    "ranges": []
+  },
+  {
+    "object": "cell phone",
+    "detected_frames": 2,
+    "ranges": [
+      [
+        "",
+        ""
+      ]
+    ]
+  },
+  {
+    "object": "horse",
+    "detected_frames": 2,
+    "ranges": []
+  },
+  {
+    "object": "sports ball",
+    "detected_frames": 2,
+    "ranges": []
+  },
+  {
+    "object": "elephant",
+    "ranges": []
+  },
+  {
+    "object": "umbrella",
+    "ranges": []
+  },
+  {
+    "object": "sheep",
+    "ranges": []
+  }
+]
