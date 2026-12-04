@@ -590,6 +590,29 @@ Each object is then searched on its own video at confidence cutoffs from 0.25 to
 
 Lowering the cutoff to 0.30 gains 0.05 F1, well inside the interval, and lets 9 more controls through, so Objects mode keeps 0.5: it shows detections directly, and a wrong object costs more than a missed frame. The held-out result confirms it. Misses come from objects YOLO rarely detects (the husky seen from behind: dog recall 0.15; the bench, skateboard, wine glass, and bottle are never found at 0.5), and the remaining false detections at 0.5 are look-alikes: a horse for the husky, a clock and donuts in the food video, and, on the held-out videos, a frisbee in the pond.
 
+### TAO (Objects mode on a public dataset)
+
+`src/evaluate_tao.py` evaluates Objects mode on [TAO](https://taodataset.org) (Tracking Any Object), a public dataset that labels objects in video once per second, so Objects mode is also measured on far more videos than the six hand-labelled ones.
+
+```bash
+python -m src.evaluate_tao                 # 120 videos, about 180 MB
+python -m src.evaluate_tao --videos 60
+```
+
+TAO's validation frames are one 82 GB zip on motchallenge.net. Zip files can be read from the middle, so only the labelled frames (one per second) of the chosen videos are downloaded, by HTTP range requests, and each video is rebuilt from them as a 1 fps `.mp4` in `data/tao/videos/`; the labels are downloaded to `data/tao/annotations/`. The videos are a seeded random sample from TAO's YFCC100M (varied user videos) and Charades (people at home) sources, the closest to FineVideo, and are indexed together in `data/tao/` like the other evaluation sets.
+
+TAO uses the LVIS vocabulary, so each COCO class is mapped to its TAO categories, including the subtypes YOLO detects as that class (`COCO_TO_TAO`: a pigeon is a COCO bird, a pickup truck a truck); hot dog and oven have no TAO category. A class is scored on a video where TAO labels it, frame by frame as in the hand-labelled evaluation, and is a control on a video where TAO checked that it is absent. Classes TAO marks as not labelled exhaustively in a video are left out there. TAO labels the objects that move at some point in the video, so an object that never moves (a cup left on a table) may be unlabelled: precision is a lower bound, while recall and controls are reliable. TAO's absent classes are a random draw of its vocabulary (zebra, kite, cow, ...), so its controls are far easier than the hand-picked ones. The data is for research use; TAO's videos keep their source datasets' terms (YFCC100M: Creative Commons per video; Charades: non-commercial).
+
+**Results.** 120 videos, 2,208 frames; 99 have a class to score, giving 108 labelled (video, class) pairs over 17 COCO classes, and 129 controls. Person is 61 of the pairs, so scores are also given without it:
+
+| Cutoff | P | R | F1 (95% interval) | Pairs returning nothing | Controls returning nothing | F1 without person |
+|---|---|---|---|---|---|---|
+| 0.25 (best F1) | 0.824 | 0.731 | 0.756 (0.677–0.832) | 18 | 126/129 | 0.455 |
+| 0.30 | 0.824 | 0.724 | 0.751 (0.671–0.827) | 18 | 127/129 | 0.443 |
+| **0.50** (current) | 0.769 | 0.672 | 0.702 (0.615–0.786) | 24 | **129/129** | 0.354 |
+
+Person is found almost everywhere it is labelled (recall 0.95 at 0.5). The other classes are much harder in these everyday, often dim indoor scenes: cell phones in hands (recall 0.08), books (0), sandwiches (0), and backpacks (0.15) are mostly missed, while cats (0.72), laptops (0.59), and the keyboard and wine glass are found. As on FineVideo, a lower cutoff gains F1 (+0.05 at 0.25, within the interval) and admits more false detections; here they are few because TAO's controls are easy, so these results do not move the cutoff from 0.5. Results are saved to `data/tao/results/results.json`.
+
 ### Open-vocabulary detection (YOLO-World)
 
 YOLO11 knows only the 80 COCO classes, so it cannot help queries such as "bucket", "saucer", or "fishing rod". As an experiment, YOLO-World v2 (`yolov8s-worldv2.pt`) was run at index time with the 1,203 LVIS classes fixed in advance (setting them takes about 7 minutes once; the model saved with them loads in 0.2 s), on the same frames as the index. Query words were matched to LVIS class names and synonyms (singular or plural), and the minimum confidence (`0.10`) and weight (`0.03`) were tuned on the tuning videos and QVHighlights, with the floor, margin, and stand-out cutoff unchanged. The project still uses YOLO11.
@@ -616,9 +639,26 @@ The held-out F1 gain (+0.028, 95% interval +0.005 to +0.059) is small, the other
 | Held-out, YOLO-World | 0.10 | 0.643 (0.250–0.925) | 14/18 |
 | Held-out, YOLO-World, best F1 | 0.05 | 0.653 (0.249–0.923) | 12/18 |
 
-At every cutoff, YOLO-World's F1 is below YOLO11's at 0.5, and lowering the cutoff only trades misses for false detections. Its extra classes do not make up for it. On the tuning videos, LVIS-only objects the queries name (excavator, helmet, hamburger, steak, chicken, beanie, soda, …) are detected in none of their 44 labelled frames at 0.5 (2 at 0.25). On the held-out videos, the bucket is the one new object detected well (35 of 51 frames at ≥ 0.25, all correct); the fish, saucepan, and pickup truck are never detected, the saucepan comes out as *bowl* or *sink*, and the man's baseball cap as *turban* (up to 0.69, in 93 frames), which Objects mode would list and return. Across a vocabulary this large, each class is detected much less accurately than by a detector trained on 80, so Objects mode keeps YOLO11.
+At every cutoff, YOLO-World's F1 is below YOLO11's at 0.5, and lowering the cutoff only trades misses for false detections.
+
+On TAO's 120 videos (see [TAO](#tao-objects-mode-on-a-public-dataset)), YOLO-World was run on the same 2,208 frames and scored the same way. TAO labels LVIS classes, so this also measures the classes only YOLO-World knows, without hand labels:
+
+| TAO, Objects mode | Cutoff | F1 (95% interval) | F1 without person | Controls returning nothing |
+|---|---|---|---|---|
+| COCO classes, YOLO11 (current) | 0.50 | **0.702** (0.615–0.786) | 0.354 | 129/129 |
+| COCO classes, YOLO11 | 0.20 | 0.763 (0.683–0.838) | 0.468 | 124/129 |
+| COCO classes, YOLO-World | 0.20 | 0.630 (0.545–0.716) | 0.345 | 124/129 |
+| COCO classes, YOLO-World, best F1 | 0.05 | 0.745 (0.665–0.824) | 0.464 | 114/129 |
+| LVIS-only classes, YOLO-World | 0.05 | 0.305 (0.191–0.427), recall 0.278 | | 476/520 |
+| LVIS-only classes, YOLO-World | 0.25 | 0.143 (0.056–0.246), recall 0.116 | | 510/520 |
+
+On the COCO classes, YOLO11 is ahead at every cutoff with the same number of controls passed (F1 0.763 against 0.630 at 0.20), and YOLO-World at 0.5 finds almost nothing (F1 0.048; person recall 0.96 at 0.05 but 0 at 0.5). The gap is smaller than on FineVideo because TAO's controls are easy. On the 63 (video, class) pairs of LVIS-only classes (grocery bag, broom, blanket, camera, pillow, towel, ...), YOLO-World finds about a quarter of the labelled frames at its lowest cutoff, while returning 44 of 520 absent classes; only curtains are found reliably (recall 0.89 at 0.5). Its extra classes do not make up for it.
+
+The hand-labelled videos agree. On the tuning videos, LVIS-only objects the queries name (excavator, helmet, hamburger, steak, chicken, beanie, soda, …) are detected in none of their 44 labelled frames at 0.5 (2 at 0.25). On the held-out videos, the bucket is the one new object detected well (35 of 51 frames at ≥ 0.25, all correct); the fish, saucepan, and pickup truck are never detected, the saucepan comes out as *bowl* or *sink*, and the man's baseball cap as *turban* (up to 0.69, in 93 frames), which Objects mode would list and return. Across a vocabulary this large, each class is detected much less accurately than by a detector trained on 80, so Objects mode keeps YOLO11.
 
 **Cost.** Detection takes 17.3 ms per frame against 11.0 ms for YOLO11 (RTX 3050 Laptop GPU, 9,750 frames), about 51 instead of 45 ms per frame for the whole index. Search time does not change. Storage grows: on QVHighlights' 8,956 frames, the `detections` table with its indexes takes 30.3 MB at confidence ≥ 0.10 (17.4 detections per frame), against 9.9 MB for YOLO11 (5.8 per frame), and 57.3 MB if stored from 0.05. The whole QVHighlights `metadata.db` is 19.2 MB now.
+
+**Verdict.** YOLO11 is the better detector for this project. In Objects mode it is ahead on the tuning videos, the held-out videos, and TAO, at every cutoff with the same number of controls passed. In sentence search YOLO-World's only gain is +0.028 F1 on the two held-out videos, with no change on the tuning videos or QVHighlights, and it costs 60% more detection time and three times the detection storage.
 
 ## Tests
 
@@ -626,7 +666,7 @@ At every cutoff, YOLO-World's F1 is below YOLO11's at 0.5, and lowering the cuto
 python -m pytest tests -q
 ```
 
-The tests cover every module except `video_download.py`; of `evaluate.py`, only the confidence intervals and the controls file are tested, as are the label helpers of `evaluate_qvh.py` and the label files and templates of `evaluate_objects.py`. They use a fake CLIP encoder and a fake YOLO detector, so no model weights are downloaded, and each test uses its own temporary SQLite database, so `data/processed/metadata.db` is never touched.
+The tests cover every module except `video_download.py`; of `evaluate.py`, only the confidence intervals and the controls file are tested, as are the label helpers of `evaluate_qvh.py`, the label files and templates of `evaluate_objects.py`, and the class mapping, labels, video sample, and remote zip reading of `evaluate_tao.py`. They use a fake CLIP encoder and a fake YOLO detector, so no model weights are downloaded, and each test uses its own temporary SQLite database, so `data/processed/metadata.db` is never touched.
 
 Indexing real frames requires `torch`, `openai-clip`, `faiss-cpu`, and `ultralytics` (see `requirements.txt`). The first CLIP run downloads ViT-B/32 weights, and the first YOLO run downloads `yolo11s.pt` to `data/models/`.
 
@@ -641,6 +681,7 @@ data/models/                 # downloaded YOLO weights
 data/eval/                   # evaluation videos, index, queries, object labels, and results
 data/eval_holdout/           # held-out evaluation videos, never used for tuning
 data/qvh/                    # QVHighlights videos, annotations, index, and results
+data/tao/                    # TAO videos (rebuilt from labelled frames), labels, index, and results
 data/reference/              # reference frame embeddings for the stand-out check
 app.py                       # Streamlit GUI: upload, index, search, and play clips
 src/video_processor.py       # OpenCV ingest and sampling
@@ -655,6 +696,7 @@ src/evaluate.py              # precision / recall evaluation and floor / margin 
 src/contact_sheet.py         # timestamped contact sheets of a video's sampled frames, for annotation
 src/evaluate_qvh.py          # evaluation and tuning on QVHighlights (human-annotated moments)
 src/evaluate_objects.py      # Objects mode evaluation against hand labels of where each object is visible
+src/evaluate_tao.py          # Objects mode evaluation on TAO videos (labels once per second)
 src/main.py                  # CLI (extract | index | search)
 src/video_download.py        # downloads a sample video from Hugging Face FineVideo
 tests/

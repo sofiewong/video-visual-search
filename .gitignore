@@ -30,6 +30,7 @@ data/eval_holdout/*
 !data/eval_holdout/controls_all.json
 !data/eval_holdout/objects_*.json
 data/qvh/
+data/tao/
 
 # Office lock files left while a document is open
 ~$*
