@@ -153,7 +153,7 @@ To add videos, put them in `data/videos/` and run `extract` then `index` again.
 
 ### Object detection
 
-While the frame images still exist, `index` runs **YOLO11** (Ultralytics, `yolo11s.pt` by default) on every frame and saves each detected object to the `detections` table in `metadata.db`. It detects the 80 COCO classes (person, car, truck, dog, chair, …). Detections down to confidence `0.10` are saved; search applies its own, higher cutoff. The first run downloads the weights to `data/models/`.
+While the frame images still exist, `index` runs **YOLO11** (Ultralytics, `yolo11s.pt` by default) on every frame and saves each detected object to the `detections` table in `metadata.db`. It detects the 80 COCO classes (person, car, truck, dog, chair, …). Detections down to confidence `0.10` are saved; search applies its own, higher cutoff. An open-vocabulary detector with about 1,200 classes was tried instead and not adopted (see "Open-vocabulary detection" in the evaluation). The first run downloads the weights to `data/models/`.
 
 Detections are saved before the index is updated, so if YOLO fails the video stays unindexed and its frames stay on disk for a retry.
 
@@ -324,7 +324,7 @@ A range runs from the first to the last thumbnail that shows the query, padded b
 python -m src.evaluate --skip 3328 3312 --eval-dir data/eval_holdout
 ```
 
-Read only its current-settings scores; its joint-tuning suggestions are tuned on the held-out videos themselves. Only the queries and controls files of `data/eval/` and `data/eval_holdout/` are committed; their videos, index, sheets, and results are not.
+Read only its current-settings scores; its joint-tuning suggestions are tuned on the held-out videos themselves. Only the queries, controls, and object label files of `data/eval/` and `data/eval_holdout/` are committed; their videos, index, sheets, and results are not.
 
 **Index time.** Each sample's indexing is timed by stage: frame extraction, CLIP encoding, and YOLO detection. The timing run extracts frames to a temporary folder and saves nothing to the index. The models are loaded and warmed up on one frame first, so model load time is not counted. Times are stored in `data/eval/index_times.json` and reused, so a sample is timed again only with `--retime-index` or a different `--yolo-model`.
 
@@ -556,13 +556,77 @@ What it showed about the settings, on far more independent videos than the hand-
 
 Results are saved to `data/qvh/results/results.json`, with every query's scores.
 
+### Objects mode
+
+`src/evaluate_objects.py` measures Objects mode (`search_objects`), which shows YOLO detections directly as results and is not covered by the sentence-search evaluation. Sentence-search labels mark when a query's scene is visible, not every frame with an object, so Objects mode has its own labels: `objects_<sample>.json` next to each `queries_<sample>.json`.
+
+```bash
+python -m src.evaluate_objects --skip 0 1063 609 1735                            # tuning videos
+python -m src.evaluate_objects --eval-dir data/eval_holdout --skip 3328 3312     # held-out videos
+```
+
+The first run for a video writes its template and stops. The template lists the COCO classes YOLO detected in the video (in at least 2 frames at confidence 0.25, most frames first), then three suggested controls, classes YOLO never detected there:
+
+```json
+[
+  {"object": "truck", "detected_frames": 22, "ranges": [["", ""]]},
+  {"object": "airplane", "ranges": []}
+]
+```
+
+Using the contact sheets, fill in every range where each object is visible, as for queries. A detected class that is not really in the video (YOLO finds a horse in the husky video) is set to `"ranges": []`, so it becomes a control that measures false detections. Check that each suggested control is really absent, and delete objects not worth labelling (such as "person" in a video where someone is almost always on screen). `"detected_frames"` is only a guide and is ignored.
+
+Each object is then searched on its own video at confidence cutoffs from 0.25 to 0.70, and scored frame by frame: precision, recall, and F1 per object, macro averages per cutoff with a 95% interval (resampling videos, then objects), objects that return nothing, and controls that return nothing. This shows whether the current cutoff (`OBJECT_SEARCH_MIN_CONFIDENCE`, `0.5`) is a good choice: choose it on the tuning videos, and check it on the held-out ones. Results are saved to `results/objects_results.json` in the evaluation directory.
+
+**Results.** The four tuning videos have 29 labelled objects and 35 controls (including false detections such as a horse for the husky and a clock in the food video); the two held-out videos have 6 objects and 18 controls:
+
+| | Cutoff | Precision | Recall | F1 (95% interval) | Objects returning nothing | Controls returning nothing |
+|---|---|---|---|---|---|---|
+| Tuning | 0.25 | 0.582 | 0.650 | 0.588 (0.420–0.773) | 5 | 20/35 |
+| Tuning | 0.30 (best F1) | 0.601 | 0.646 | 0.600 (0.426–0.783) | 6 | 21/35 |
+| **Tuning** | **0.50** (current) | 0.635 | 0.532 | 0.549 (0.364–0.715) | 8 | **30/35** |
+| Held-out | 0.25 (best F1) | 0.967 | 0.886 | 0.907 (0.782–0.998) | 0 | 7/18 |
+| **Held-out** | **0.50** (current) | 0.982 | 0.747 | 0.815 (0.634–0.972) | 0 | **13/18** |
+
+Lowering the cutoff to 0.30 gains 0.05 F1, well inside the interval, and lets 9 more controls through, so Objects mode keeps 0.5: it shows detections directly, and a wrong object costs more than a missed frame. The held-out result confirms it. Misses come from objects YOLO rarely detects (the husky seen from behind: dog recall 0.15; the bench, skateboard, wine glass, and bottle are never found at 0.5), and the remaining false detections at 0.5 are look-alikes: a horse for the husky, a clock and donuts in the food video, and, on the held-out videos, a frisbee in the pond.
+
+### Open-vocabulary detection (YOLO-World)
+
+YOLO11 knows only the 80 COCO classes, so it cannot help queries such as "bucket", "saucer", or "fishing rod". As an experiment, YOLO-World v2 (`yolov8s-worldv2.pt`) was run at index time with the 1,203 LVIS classes fixed in advance (setting them takes about 7 minutes once; the model saved with them loads in 0.2 s), on the same frames as the index. Query words were matched to LVIS class names and synonyms (singular or plural), and the minimum confidence (`0.10`) and weight (`0.03`) were tuned on the tuning videos and QVHighlights, with the floor, margin, and stand-out cutoff unchanged. The project still uses YOLO11.
+
+**Search (F1 / mAP):**
+
+| | Held-out | Tuning videos | QVHighlights |
+|---|---|---|---|
+| CLIP only | 0.402 / 0.583 | 0.660 / 0.797 | 0.572 / 0.702 |
+| YOLO11, COCO (current) | 0.388 / **0.616** | 0.683 / **0.818** | 0.566 / 0.707 |
+| YOLO-World, LVIS | **0.416** / 0.606 | **0.685** / 0.804 | **0.572** / **0.708** |
+| Queries with a detector class (COCO → LVIS) | 6 → 15 of 22 | 31 → 37 of 57 | 98 → 102 of 122 |
+
+The held-out F1 gain (+0.028, 95% interval +0.005 to +0.059) is small, the other two sets do not change, and mAP falls slightly on both FineVideo sets. Controls are unchanged (4/8 and 16/20). Several held-out failures have no LVIS class ("Gate", "Lake", "rosemary herb"), others match the wrong one ("Fish trap" → fish, "Tackle box" → box), and controls gain classes too ("tomato soup" → tomato, soup).
+
+**Objects mode.** Objects mode shows detections directly as results, so it needs each detection to be right. YOLO-World's detections were scored with the Objects mode evaluation (see [Objects mode](#objects-mode)), renamed to the COCO names of the object labels. Most names match directly; tie, tv, fire hydrant, and skis map to *necktie*, *television set*, *fireplug*, and *ski*. Three are approximate: sports ball → *ball*, wine glass → *wineglass*, potted plant → *flowerpot*. Hot dog has no LVIS class, so its one control passes automatically. YOLO-World's confidences are much lower, so at 0.5 it returns almost nothing (F1 0.034 on the tuning videos, 0.120 held-out; person, dog, car, and truck are never returned). Its own cutoffs are compared at a similar number of controls passed:
+
+| Objects mode | Cutoff | F1 (95% interval) | Controls returning nothing |
+|---|---|---|---|
+| Tuning, YOLO11 (current) | 0.50 | **0.549** (0.364–0.715) | 30/35 |
+| Tuning, YOLO-World | 0.20 | 0.323 (0.143–0.470) | 30/35 |
+| Tuning, YOLO-World, best F1 | 0.05 | 0.467 (0.311–0.616) | 25/35 |
+| Held-out, YOLO11 (current) | 0.50 | **0.815** (0.634–0.972) | 13/18 |
+| Held-out, YOLO-World | 0.10 | 0.643 (0.250–0.925) | 14/18 |
+| Held-out, YOLO-World, best F1 | 0.05 | 0.653 (0.249–0.923) | 12/18 |
+
+At every cutoff, YOLO-World's F1 is below YOLO11's at 0.5, and lowering the cutoff only trades misses for false detections. Its extra classes do not make up for it. On the tuning videos, LVIS-only objects the queries name (excavator, helmet, hamburger, steak, chicken, beanie, soda, …) are detected in none of their 44 labelled frames at 0.5 (2 at 0.25). On the held-out videos, the bucket is the one new object detected well (35 of 51 frames at ≥ 0.25, all correct); the fish, saucepan, and pickup truck are never detected, the saucepan comes out as *bowl* or *sink*, and the man's baseball cap as *turban* (up to 0.69, in 93 frames), which Objects mode would list and return. Across a vocabulary this large, each class is detected much less accurately than by a detector trained on 80, so Objects mode keeps YOLO11.
+
+**Cost.** Detection takes 17.3 ms per frame against 11.0 ms for YOLO11 (RTX 3050 Laptop GPU, 9,750 frames), about 51 instead of 45 ms per frame for the whole index. Search time does not change. Storage grows: on QVHighlights' 8,956 frames, the `detections` table with its indexes takes 30.3 MB at confidence ≥ 0.10 (17.4 detections per frame), against 9.9 MB for YOLO11 (5.8 per frame), and 57.3 MB if stored from 0.05. The whole QVHighlights `metadata.db` is 19.2 MB now.
+
 ## Tests
 
 ```bash
 python -m pytest tests -q
 ```
 
-The tests cover every module except `video_download.py`; of `evaluate.py`, only the confidence intervals and the controls file are tested, as are the label helpers of `evaluate_qvh.py`. They use a fake CLIP encoder and a fake YOLO detector, so no model weights are downloaded, and each test uses its own temporary SQLite database, so `data/processed/metadata.db` is never touched.
+The tests cover every module except `video_download.py`; of `evaluate.py`, only the confidence intervals and the controls file are tested, as are the label helpers of `evaluate_qvh.py` and the label files and templates of `evaluate_objects.py`. They use a fake CLIP encoder and a fake YOLO detector, so no model weights are downloaded, and each test uses its own temporary SQLite database, so `data/processed/metadata.db` is never touched.
 
 Indexing real frames requires `torch`, `openai-clip`, `faiss-cpu`, and `ultralytics` (see `requirements.txt`). The first CLIP run downloads ViT-B/32 weights, and the first YOLO run downloads `yolo11s.pt` to `data/models/`.
 
@@ -574,7 +638,7 @@ data/processed/frames/       # extracted JPEGs (deleted after indexing)
 data/processed/metadata.db   # SQLite frame metadata
 data/index/                  # FAISS index + 512-d embeddings
 data/models/                 # downloaded YOLO weights
-data/eval/                   # evaluation videos, index, queries, and results
+data/eval/                   # evaluation videos, index, queries, object labels, and results
 data/eval_holdout/           # held-out evaluation videos, never used for tuning
 data/qvh/                    # QVHighlights videos, annotations, index, and results
 data/reference/              # reference frame embeddings for the stand-out check
@@ -590,6 +654,7 @@ src/reference.py             # builds and loads the reference frames for the sta
 src/evaluate.py              # precision / recall evaluation and floor / margin / YOLO weight tuning on FineVideo
 src/contact_sheet.py         # timestamped contact sheets of a video's sampled frames, for annotation
 src/evaluate_qvh.py          # evaluation and tuning on QVHighlights (human-annotated moments)
+src/evaluate_objects.py      # Objects mode evaluation against hand labels of where each object is visible
 src/main.py                  # CLI (extract | index | search)
 src/video_download.py        # downloads a sample video from Hugging Face FineVideo
 tests/

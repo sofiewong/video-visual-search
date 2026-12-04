@@ -20,13 +20,15 @@ data/models/
 *.pt
 
 # evaluation videos, index, and results are generated; the hand-written
-# queries and controls are kept
+# queries, controls, and object labels are kept
 data/eval/*
 !data/eval/queries_*.json
 !data/eval/controls_all.json
+!data/eval/objects_*.json
 data/eval_holdout/*
 !data/eval_holdout/queries_*.json
 !data/eval_holdout/controls_all.json
+!data/eval_holdout/objects_*.json
 data/qvh/
 
 # Office lock files left while a document is open
