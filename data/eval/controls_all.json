@@ -1,0 +1,20 @@
+[
+  {"query": "a snowboarder riding down a snowy mountain", "kind": "near"},
+  {"query": "a crane lifting steel beams", "kind": "near"},
+  {"query": "a forklift moving pallets in a warehouse", "kind": "near"},
+  {"query": "a dog catching a frisbee", "kind": "near"},
+  {"query": "a cat playing with a ball of yarn", "kind": "near"},
+  {"query": "sushi on a wooden plate", "kind": "near"},
+  {"query": "a sailboat on the ocean", "kind": "near"},
+  {"query": "a lighthouse on a rocky coast", "kind": "near"},
+  {"query": "a train at a railway station", "kind": "near"},
+  {"query": "a giraffe eating leaves from a tree", "kind": "far"},
+  {"query": "fireworks exploding in the night sky", "kind": "far"},
+  {"query": "an underwater coral reef with fish", "kind": "far"},
+  {"query": "an airplane taking off from a runway", "kind": "far"},
+  {"query": "a person playing the piano", "kind": "far"},
+  {"query": "a soccer match in a stadium", "kind": "far"},
+  {"query": "a baby crawling on the floor", "kind": "far"},
+  {"query": "a horse galloping on a beach", "kind": "far"},
+  {"query": "a man playing an electric guitar", "kind": "far"}
+]

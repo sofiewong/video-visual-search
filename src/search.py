@@ -20,10 +20,10 @@ from src.reference import load_reference_embeddings
 # different scale for every query, so a cutoff relative to the best frame
 # fits each query; the floor keeps a video that does not show the query at
 # all from returning its least-bad frames. Chosen for precision when every
-# query is searched across all four evaluation videos at once, which is how
-# the app searches a library: compared with the F1-tuned 0.24 / 0.045, it
-# returns fewer false positives at the same F1
-# (`python -m src.evaluate --skip 0 1063 609 1735` retunes within each video).
+# query is searched across the four hand-annotated videos at once, which is
+# how the app searches a library. QVHighlights (python -m src.evaluate_qvh)
+# prefers 0.055: it raises F1 there by about 0.09 and recall by about 0.2,
+# but lowers precision across the hand-annotated videos from 0.734 to 0.627.
 SCORE_FLOOR = 0.25
 MATCH_MARGIN = 0.040
 # A video is only returned when its best frame is within VIDEO_MARGIN of the
@@ -35,11 +35,12 @@ VIDEO_MARGIN = 0.02
 # A video is only returned when its best frame's CLIP score stands out from
 # how the query scores on the fixed reference frames (src/reference.py): at
 # least MIN_STAND_OUT standard deviations above their mean. A prompt the video
-# does not show still has a best frame, but it does not stand out. Measured
-# on the four evaluation videos, 3.0 keeps 53 of 57 real matches and drops
-# wrong videos from 44% to 14% and controls from 6 to 2 of 20. Skipped when
-# the reference set has not been built (python -m src.reference).
-MIN_STAND_OUT = 3.0
+# does not show still has a best frame, but it does not stand out. On
+# QVHighlights, 3.0 wrongly rejected 10.7% of real queries and cost 0.035 F1
+# against 2.5 (95% interval 0.012-0.063), while rejecting no more of the
+# global controls (data/eval/controls_all.json). Skipped when the reference
+# set has not been built (python -m src.reference).
+MIN_STAND_OUT = 2.5
 
 # Templates the query is placed in before CLIP encodes it. Their averaged
 # embedding matches frames better than the bare query, since CLIP was

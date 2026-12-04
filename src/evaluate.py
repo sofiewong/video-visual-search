@@ -71,6 +71,19 @@ LEVELS = list(COMPLEXITY_LEVELS)
 SWEEP_YOLO_WEIGHTS = np.round(np.arange(0.0, 0.151, 0.01), 3)
 # Number of blank queries written for each downloaded video
 NUM_QUERY_SLOTS = 15
+# Queries that no evaluation video shows, searched across all of them
+GLOBAL_CONTROLS_FILENAME = "controls_all.json"
+# Bootstrap resamples behind each confidence interval, and the interval's level
+BOOTSTRAP_SAMPLES = 10_000
+CONFIDENCE_LEVEL = 0.95
+# Per-query scores that get confidence intervals
+CI_METRICS = {"precision": "Precision", "recall": "Recall", "f1": "F1", "ap": "AP", "iou": "IoU"}
+# Paired per-query differences behind the README's comparisons: (score, baseline, label)
+CI_DIFFERENCES = {
+    "yolo_f1": ("f1", "clip_f1", "F1, CLIP + YOLO minus CLIP alone"),
+    "yolo_ap": ("ap", "clip_ap", "AP, CLIP + YOLO minus CLIP alone"),
+    "stand_out_f1": ("f1", "no_stand_out_f1", "F1, with minus without the stand-out check"),
+}
 
 # Categorical slots from the dataviz reference palette
 COLORS = {
@@ -445,15 +458,19 @@ def relevant_spans(video_records: list[dict], timestamps: np.ndarray,
 
 
 def evaluate(eval_dir: Path, videos: list[dict], encoder,
-             yolo_weight: float = YOLO_WEIGHT) -> dict:
+             yolo_weight: float = YOLO_WEIGHT,
+             global_controls: list[dict] | None = None) -> dict:
     """
     Run every query of every video through search_query and score the
     returned clips against the annotated time ranges, one sampled frame at a
     time. Each query is also scored with CLIP alone, to measure what YOLO adds.
 
     videos: one dict per sample with "sample", "video_id", "metadata", and "queries"
+    global_controls: queries that no evaluation video shows, searched across
+    all of them as the app does (see load_global_controls)
     Threshold and YOLO weight sweeps pool the queries of all videos, and the
     cross-video check tunes on all but one video and scores the one left out.
+    Every macro score gets a bootstrap confidence interval.
     """
     index_dir = eval_dir / "index"
     _, records = load_faiss_index(index_dir)
@@ -505,6 +522,18 @@ def evaluate(eval_dir: Path, videos: list[dict], encoder,
                 for t in timestamps
             ])
             precision, recall, f1 = precision_recall(predicted, relevant)
+
+            #the same search without the stand-out check, to measure what it adds
+            plain_hits = search_query(query["query"], index_dir=index_dir, top_k=100,
+                                      encoder=encoder, yolo_weight=yolo_weight,
+                                      video_margin=float("inf"), min_stand_out=None)
+            plain_clips = [clip for hit in plain_hits if hit["video_id"] == video_id
+                           for clip in hit["clips"]]
+            plain_predicted = np.array([
+                any(clip["start_sec"] <= t <= clip["end_sec"] for clip in plain_clips)
+                for t in timestamps
+            ])
+            no_stand_out_f1 = precision_recall(plain_predicted, relevant)[2]
 
             #frame scores as search computes them, for the sweeps
             clip_scores = video_embeddings @ encode_query(encoder, query["query"])
@@ -577,6 +606,7 @@ def evaluate(eval_dir: Path, videos: list[dict], encoder,
                 "clip_recall": clip_recall,
                 "clip_f1": clip_f1,
                 "clip_ap": average_precision(clip_scores, relevant),
+                "no_stand_out_f1": no_stand_out_f1,
                 "frames_with_objects": int(np.count_nonzero(object_scores)),
                 "iou": temporal_iou(
                     [(clip["start_sec"], clip["end_sec"]) for clip in clips],
@@ -625,7 +655,12 @@ def evaluate(eval_dir: Path, videos: list[dict], encoder,
     summary = summarize(results, sweep, everything, yolo_weight)
     summary["controls_passed"] = sum(c["passed"] for c in controls)
     summary["num_controls"] = len(controls)
+    samples = {info["video_id"]: info["sample"] for info in video_info}
+    checked_controls = search_global_controls(global_controls or [], index_dir, encoder,
+                                              yolo_weight, samples)
     return {
+        "confidence": confidence_intervals(results, checked_controls, controls),
+        "global_controls": checked_controls,
         "videos": video_info,
         "summary": summary,
         "queries": results,
@@ -833,6 +868,142 @@ def cross_video_check(sweep: MaskCache, cases: list[dict],
             "tuned_on_itself": {**itself, "controls_passed": passed(itself)},
         })
     return checks
+
+
+def load_global_controls(path: Path) -> list[dict]:
+    """
+    Read the global controls: queries that no evaluation video shows, as a
+    JSON list of {"query": ..., "kind": "near" or "far"} (or plain strings).
+    "near" marks a prompt close to something a video does show, such as a
+    crane next to the excavators. A missing file means there are none.
+    """
+    if not path.is_file():
+        return []
+    try:
+        controls = []
+        for item in json.loads(path.read_text(encoding="utf-8")):
+            if isinstance(item, str):
+                item = {"query": item}
+            text = item["query"].strip()
+            if text:
+                controls.append({"query": text, "kind": item.get("kind", "far")})
+        return controls
+    except (json.JSONDecodeError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"Invalid controls file {path}: {exc}") from exc
+
+
+def search_global_controls(controls: list[dict], index_dir: Path, encoder, yolo_weight: float,
+                           samples: dict[str, int]) -> list[dict]:
+    """
+    Search each global control across all evaluation videos with every
+    cutoff on, as the app does, and again without the stand-out check. A
+    control passes when search returns nothing.
+    samples: the sample number of each video ID
+    """
+    checked = []
+    for control in controls:
+        hits = search_query(control["query"], index_dir=index_dir, top_k=100, encoder=encoder,
+                            yolo_weight=yolo_weight)
+        plain = search_query(control["query"], index_dir=index_dir, top_k=100, encoder=encoder,
+                             yolo_weight=yolo_weight, min_stand_out=None)
+        checked.append({
+            **control,
+            "passed": not hits,
+            "passed_without_stand_out": not plain,
+            "returned": [
+                {"sample": samples.get(hit["video_id"]), "score": float(hit["score"]),
+                 "clips": [(clip["start_sec"], clip["end_sec"]) for clip in hit["clips"]]}
+                for hit in hits
+            ],
+        })
+    return checked
+
+
+def bootstrap_ci(values, groups=None, samples: int = BOOTSTRAP_SAMPLES,
+                 level: float = CONFIDENCE_LEVEL, seed: int = 0) -> tuple[float, float]:
+    """
+    Bootstrap confidence interval of the mean of values.
+
+    Without groups, the values (one per query) are resampled with
+    replacement. With groups (the video of each value), the videos are
+    resampled first and then the queries within each chosen video, so
+    queries of one video are not treated as independent: a cluster
+    bootstrap, wider and more honest when there are only a few videos.
+    """
+    values = np.asarray(values, dtype=float)
+    if not len(values):
+        return float("nan"), float("nan")
+    rng = np.random.default_rng(seed)
+    if groups is None:
+        means = values[rng.integers(0, len(values), size=(samples, len(values)))].mean(axis=1)
+    else:
+        groups = np.asarray(groups)
+        members = [np.flatnonzero(groups == group) for group in dict.fromkeys(groups.tolist())]
+        means = np.empty(samples)
+        for s in range(samples):
+            picked = rng.integers(0, len(members), size=len(members))
+            drawn = np.concatenate([rng.choice(members[p], size=len(members[p])) for p in picked])
+            means[s] = values[drawn].mean()
+    tail = (1 - level) / 2
+    low, high = np.quantile(means, [tail, 1 - tail])
+    return float(low), float(high)
+
+
+def wilson_interval(successes: int, total: int,
+                    level: float = CONFIDENCE_LEVEL) -> tuple[float, float]:
+    """
+    Confidence interval of a pass rate (Wilson score interval). Unlike a
+    bootstrap, it stays honest at 0 or all passing: 18 of 18 still gives a
+    lower bound well below 1.
+    """
+    if not total:
+        return float("nan"), float("nan")
+    from statistics import NormalDist
+
+    z = NormalDist().inv_cdf(1 - (1 - level) / 2)
+    rate = successes / total
+    denominator = 1 + z * z / total
+    centre = (rate + z * z / (2 * total)) / denominator
+    half = z * np.sqrt(rate * (1 - rate) / total + z * z / (4 * total * total)) / denominator
+    return float(max(0.0, centre - half)), float(min(1.0, centre + half))
+
+
+def confidence_intervals(queries: list[dict], global_controls: list[dict] = (),
+                         controls: list[dict] = ()) -> dict:
+    """
+    Bootstrap intervals of each macro score (by query and by video), of the
+    paired per-query differences behind the README's comparisons, and
+    Wilson intervals of the control pass rates.
+    """
+    groups = [query["sample"] for query in queries]
+
+    def interval(values) -> dict:
+        return {"mean": float(np.mean(values)), "by_query": bootstrap_ci(values),
+                "by_video": bootstrap_ci(values, groups)}
+
+    def pass_rate(items, key: str = "passed") -> dict:
+        passed = sum(bool(item[key]) for item in items)
+        return {"passed": passed, "total": len(items),
+                "interval": wilson_interval(passed, len(items))}
+
+    result = {
+        "samples": BOOTSTRAP_SAMPLES,
+        "level": CONFIDENCE_LEVEL,
+        "num_videos": len(set(groups)),
+        "metrics": {key: interval([query[key] for query in queries]) for key in CI_METRICS},
+        "differences": {
+            name: interval([query[a] - query[b] for query in queries])
+            for name, (a, b, _) in CI_DIFFERENCES.items()
+            if all(b in query for query in queries)
+        },
+    }
+    if controls:
+        result["controls"] = pass_rate(controls)
+    if global_controls:
+        result["global_controls"] = pass_rate(global_controls)
+        result["global_controls_without_stand_out"] = pass_rate(
+            global_controls, "passed_without_stand_out")
+    return result
 
 
 def clip_frames(records: list[dict], timestamps: np.ndarray, scores: np.ndarray,
@@ -1195,6 +1366,65 @@ def _summary_lines(summary: dict) -> list[str]:
     return lines
 
 
+def _confidence_lines(confidence: dict | None) -> list[str]:
+    if not confidence:
+        return []
+    level = round(100 * confidence["level"])
+    lines = [
+        "",
+        f"Confidence intervals ({level}%, {confidence['samples']} bootstrap resamples; "
+        f"by query resamples the queries, by video resamples the {confidence['num_videos']} "
+        "videos and then the queries in each, which is wider and more honest when one "
+        "video's queries are alike):",
+        f"  {'':10} {'mean':>6}   {'by query':^15}   {'by video':^15}",
+    ]
+    for key, label in CI_METRICS.items():
+        point = confidence["metrics"][key]
+        lines.append(f"  {label:10} {point['mean']:6.3f}   "
+                     f"{point['by_query'][0]:.3f} - {point['by_query'][1]:.3f}   "
+                     f"{point['by_video'][0]:.3f} - {point['by_video'][1]:.3f}")
+    if confidence["differences"]:
+        lines += ["  Paired per-query differences (an interval containing 0 is no "
+                  "measurable effect):"]
+        for name, (_, _, label) in CI_DIFFERENCES.items():
+            point = confidence["differences"].get(name)
+            if point:
+                lines.append(f"  {label:44} {point['mean']:+.3f}   "
+                             f"{point['by_query'][0]:+.3f} - {point['by_query'][1]:+.3f}   "
+                             f"{point['by_video'][0]:+.3f} - {point['by_video'][1]:+.3f}")
+    controls = confidence.get("controls")
+    if controls:
+        low, high = controls["interval"]
+        lines.append(f"  Per-video controls returning nothing: {controls['passed']}/"
+                     f"{controls['total']} ({level}% interval {low:.2f} - {high:.2f})")
+    return lines
+
+
+def _global_control_lines(checked: list[dict], confidence: dict) -> list[str]:
+    if not checked:
+        return []
+    rate = confidence.get("global_controls", {})
+    plain = confidence.get("global_controls_without_stand_out", {})
+    low, high = rate.get("interval", (float("nan"), float("nan")))
+    lines = ["", f"Global controls (no evaluation video shows them; searched across all "
+                 f"videos as the app does): {rate.get('passed')}/{rate.get('total')} returned "
+                 f"nothing ({round(100 * confidence['level'])}% interval {low:.2f} - {high:.2f}); "
+                 f"without the stand-out check {plain.get('passed')}/{plain.get('total')}"]
+    for kind in ("near", "far"):
+        group = [c for c in checked if c["kind"] == kind]
+        if group:
+            lines.append(f"  {kind}: {sum(c['passed'] for c in group)}/{len(group)} "
+                         f"returned nothing (without the stand-out check "
+                         f"{sum(c['passed_without_stand_out'] for c in group)}/{len(group)})")
+    for control in checked:
+        if control["passed"]:
+            continue
+        found = ", ".join(f"video {hit['sample']} ({len(hit['clips'])} clips, best "
+                          f"{hit['score']:.3f})" for hit in control["returned"])
+        lines.append(f"  FAIL {control['kind']:<4} {control['query']}  ->  {found}")
+    return lines
+
+
 def format_report(results: dict) -> str:
     lines = []
     for video in results["videos"]:
@@ -1253,6 +1483,9 @@ def format_report(results: dict) -> str:
     if results["summary"].get("num_controls"):
         lines.append(f"Controls returning nothing: {results['summary']['controls_passed']}"
                      f"/{results['summary']['num_controls']}")
+    lines += _confidence_lines(results.get("confidence"))
+    lines += _global_control_lines(results.get("global_controls", []),
+                                   results.get("confidence", {}))
 
     summary = results["summary"]
     sweep = results.get("yolo_sweep", [])
@@ -1382,7 +1615,9 @@ def main(argv: list[str] | None = None) -> int:
         from src.clip_encoder import CLIPEncoder
 
         encoder = CachedTextEncoder(CLIPEncoder())
-        results = evaluate(eval_dir, videos, encoder, yolo_weight=args.yolo_weight)
+        global_controls = load_global_controls(eval_dir / GLOBAL_CONTROLS_FILENAME)
+        results = evaluate(eval_dir, videos, encoder, yolo_weight=args.yolo_weight,
+                           global_controls=global_controls)
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
