@@ -215,19 +215,24 @@ A frame matches when its score is **within `MATCH_MARGIN` (`0.040`) of the best 
 cutoff(video) = max(SCORE_FLOOR, best frame score in the video - MATCH_MARGIN)
 ```
 
-CLIP scores can vary widely with query complexity, so a fixed threshold will let dozens of frames through for some queries and almost none for others. A cutoff relative to the best frame is used as a threshold. The floor ensures no clips will be returned if there are no valid matches. Each video gets its own cutoff, so a video where the query only appears briefly still returns its best clip.
+CLIP scores can vary widely with query complexity, so a fixed threshold is not suitable. A cutoff relative to the best frame is used as a threshold. The floor(minimum threshold) is used to ensures no clips will be returned if there are no valid matches. Cutoff is different for each video, so a video where the query only appears briefly still returns its best clip.
 
-**Growing clips.** The trade-off of a narrow margin is recall on broad queries: a scene that stays on screen, such as "cemetery" or "Lake", kept only the frames close to its best one, and a clip split wherever a frame in the middle dipped below the cutoff. So each clip then grows into its neighbouring frames that score within `EXTEND_MARGIN` (`0.06`) of the best frame (and at least the floor):
+Matching frames are then grown into neighbouring frames that score a little lower (see [Clip grouping](#clip-grouping)).
 
-```
-extend(video) = max(SCORE_FLOOR, best frame score in the video - EXTEND_MARGIN)
-```
+**Compared with fixed thresholds.** The current cutoff against one fixed threshold for every query, and a fixed threshold per complexity level (simple, moderate, complex; see below). The fixed thresholds were tuned the same way as the current settings, on the tuning videos and QVHighlights together. Every method keeps the stand-out check and 2-frame clips, and each query is scored on its own video:
 
-Every run of consecutive frames scoring at least `extend(video)` that contains a matching frame is returned as a whole. Frames elsewhere in the video still need the cutoff, so an unrelated scene that happens to score a little lower is not pulled in, and a video with no matching frame returns nothing. Chosen on the tuning videos and QVHighlights together, it raised F1 on QVHighlights by 0.063 (95% interval +0.030 to +0.097; recall 0.593 → 0.756, precision 0.670 → 0.637) and on the tuning videos by 0.012 (not measurable), and it keeps more precision than widening the margin to the same recall (see "Precision across videos" below). `search_query(..., extend_margin=None)` turns it off.
+| Method | Tuning videos: P / R / F1 | QVHighlights: P / R / F1 | Held-out: P / R / F1 | Controls returning nothing (tuning, held-out) |
+|---|---|---|---|---|
+| **Relative to the best frame, clips grown** (current) | 0.684 / 0.793 / **0.695** | 0.637 / 0.756 / **0.629** | 0.484 / 0.633 / **0.455** | 16/20, 14/28 |
+| Fixed 0.25 (the floor alone) | 0.356 / 0.871 / 0.440 | 0.433 / 0.901 / 0.535 | 0.274 / 0.805 / 0.321 | 16/20, 14/28 |
+| Fixed 0.28 (tuned) | 0.551 / 0.754 / 0.592 | 0.588 / 0.694 / 0.567 | 0.398 / 0.629 / 0.400 | **19/20, 24/28** |
+| Fixed per complexity: 0.285 / 0.28 / 0.285 (tuned) | 0.564 / 0.748 / 0.598 | 0.570 / 0.656 / 0.549 | 0.404 / 0.609 / 0.405 | **19/20, 24/28** |
 
-The floor (`0.25`) and margin (`0.040`) are chosen for precision across a library rather than for the most recall (see "Precision across videos" in the evaluation below), and `YOLO_WEIGHT` (`0.03`) for the best macro F1. Before clips grew, QVHighlights (122 human-labelled queries on 120 videos, see "QVHighlights" below) preferred a margin of 0.055: it found more of each moment there (F1 0.566 → 0.617), but lowered precision across the four hand-annotated videos from 0.734 to 0.627. Growing clips gets more of that recall (QVHighlights F1 0.629) at less cost in precision (0.646). The stand-out cutoff (`2.5`, below) is tuned on QVHighlights. In code, `search_query(..., floor=0.2, margin=0.06, extend_margin=0.08)` changes them for one search, and `search_query(..., threshold=0.3)` uses one fixed cutoff instead.
+The current method has the best F1 on every set. Against the tuned fixed threshold it gains 0.103 F1 on the tuning videos (95% interval +0.043 to +0.167), 0.062 on QVHighlights (+0.029 to +0.096), and 0.055 held-out (+0.002 to +0.108). A fixed threshold returns too many frames for queries whose scores run high and nothing for queries whose scores run low: at 0.28, 8 tuning queries and 15 held-out queries return nothing (4 and 9 with the current method). That is also why it rejects more controls: it rejects everything that scores low, real or not. Tuning a threshold per complexity level does not help, because the tuned levels land within 0.005 of each other.
 
-**Stand-out check.** Every prompt has a best frame in every video, even one the video never shows ("a cat sleeping on a sofa"), and CLIP's raw scores cannot tell the two apart: "man riding a bicycle" reaches 0.308 on a husky video, above many real matches. What differs is whether the best frame stands out. Each query is also scored on a fixed **reference set** of 660 frames (10 from each of 66 varied FineVideo videos, none of them in the library or the evaluation set; `src/reference.py`), and a video is only returned when its best CLIP score is at least `MIN_STAND_OUT` (`2.5`) standard deviations above the query's mean on those frames:
+The floor (`0.25`) and margin (`0.040`) are chosen for precision across a library rather than for the most recall (see "Precision across videos" in the evaluation below), and `YOLO_WEIGHT` (`0.03`) for the best macro F1. Before clips grew, QVHighlights (122 human-labelled queries on 120 videos, see "QVHighlights" below) preferred a margin of 0.055 (F1 0.566 → 0.617), but lowered precision across the four hand-annotated videos from 0.734 to 0.627. Growing clips gets more of that recall (QVHighlights F1 0.629) at less cost in precision (0.646). The stand-out cutoff (`2.5`, below) is tuned on QVHighlights. In code, `search_query(..., floor=0.2, margin=0.06, extend_margin=0.08)` changes them for one search, and `search_query(..., threshold=0.3)` uses one fixed cutoff instead.
+
+**Stand-out check.** Many frames can score very high for unrelated prompts: "man riding a bicycle" reaches 0.308 on a husky video, above many real matches. CLIP score alone is not sufficient to determine whether a frame is a real match or not. What differs is whether the best frame stands out. Each query is also scored on a fixed **reference set** of 660 frames (10 from each of 66 varied FineVideo videos, none of them in the library or the evaluation set; `src/reference.py`), and a video is only returned when its best CLIP score is at least `MIN_STAND_OUT` (`2.5`) standard deviations above the query's mean on those frames:
 
 ```
 stand-out(video) = (best CLIP score in the video - mean over reference frames) / std over reference frames
@@ -235,7 +240,7 @@ stand-out(video) = (best CLIP score in the video - mean over reference frames) /
 
 The comparison is against a fixed set rather than the library, because a library of similar videos would make its own content look ordinary: in a library that is mostly dog videos, "a dog" stands out from the reference frames by 3.6–4.7 in every dog video, but by under 2 compared with the library itself. The reference set is built once with `python -m src.reference` (it downloads two FineVideo shards, about 1.1 GB, and keeps only `data/reference/reference_embeddings.npy`, 0.7 MB, with the source videos listed in `reference_sources.json`). Without it, search skips the check. `search_query(..., min_stand_out=None)` turns it off for one search.
 
-A query's complexity (simple: 1–2 content words, moderate: 3–4, complex: 5+, after dropping filler words such as "a" and "the"; `STOPWORDS` in `src/search.py`) does not change search: every query uses the same floor, margin, and YOLO weight. Earlier versions used a fixed threshold per complexity level; the relative cutoff replaced them because every level's F1 peaks at about the same margin (0.045, 0.040, and 0.060 for simple, moderate, and complex queries on the four evaluation videos). The evaluation still breaks results down by complexity.
+A query's complexity (simple: 1–2 content words, moderate: 3–4, complex: 5+, after dropping filler words such as "a" and "the"; `STOPWORDS` in `src/search.py`) does not change search: every query uses the same floor, margin, and YOLO weight. Earlier versions used a fixed threshold per complexity level; the relative cutoff replaced them (see the comparison above), and every level's F1 peaks at about the same margin (0.045, 0.040, and 0.060 for simple, moderate, and complex queries on the four evaluation videos). The evaluation still breaks results down by complexity.
 
 Two settings for complex queries alone were tried and dropped. On the 11 complex queries, measured with the earlier floor 0.24 and margin 0.045:
 
@@ -268,7 +273,7 @@ The YOLO score is a bonus, not a filter, because YOLO misses small or hidden obj
 Matching frames are turned into clips separately for each video (`group_matching_frames` in `src/clip_grouping.py`):
 
 1. **Keep the matching frames.** Frames scoring at least the video's match cutoff are kept, in time order.
-2. **Grow them.** Every run of back-to-back frames scoring at least the video's extension cutoff (see [Growing clips](#match-cutoff)) that contains a matching frame is kept whole. A run stops at a frame below the extension or at a gap in time of more than 1.5 sampling intervals.
+2. **Grow them.** Every run of back-to-back frames scoring at least the video's extension cutoff (see "Growing clips" below) that contains a matching frame is kept whole. A run stops at a frame below the extension or at a gap in time of more than 1.5 sampling intervals.
 3. **Join nearby frames.** A frame joins the current clip when it is at most one sampling interval plus `merge_gap_sec` (2 s) after the previous matching frame. With the default 2 s sampling that is 4 s, so a single missed frame in the middle of a scene does not split it into two clips. A longer gap starts a new clip.
 4. **Drop clips that are too small.** A clip needs at least 2 matching frames (`min_frames`), so one stray frame in a long video is not returned. Short videos need fewer: one matching frame per three sampled frames, at least 1. A video with fewer than 6 sampled frames can therefore match on a single frame. Requiring 3 frames lowered precision across a library to about 0.52, because short real moments disappear; the cost of 2 is that a moment shown in only one sampled frame cannot be found (see [Held-out videos](#held-out-videos)).
 5. **Set the start and end.** Each clip runs from half a sampling interval before its first frame to half an interval after its last, clamped to the video's length. A frame stands for the time around it, so 4 matching frames sampled 2 s apart (11 s to 17 s) make the clip 10–18 s.
@@ -277,6 +282,24 @@ Matching frames are turned into clips separately for each video (`group_matching
 The sampling interval is read from each video's frame records. It is 2 s by default, but shorter for videos too short to give 5 frames at 2 s (see `--interval` under [Extract frames](#extract-frames)), so steps 2, 3, and 5 stay accurate for short videos.
 
 Example: a 30 s video sampled every 2 s whose frames at 4, 6, 10, and 24 s match, with no other frame above the extension. Frames 4, 6, and 10 s join one clip (gaps of 2 s and 4 s), giving 3–11 s. The frame at 24 s is alone, and the video has 15 frames, so it needs 2 matching frames and is dropped. If the frame at 26 s scored above the extension, it would grow the 24 s frame into a 2-frame clip, 23–27 s.
+
+**Growing clips.** The trade-off of a narrow margin is recall on broad queries: a scene that stays on screen, such as "cemetery" or "Lake", kept only the frames close to its best one, and a clip split wherever a frame in the middle dipped below the cutoff. So each clip then grows into its neighbouring frames that score within `EXTEND_MARGIN` (`0.06`) of the best frame (and at least the floor):
+
+```
+extend(video) = max(SCORE_FLOOR, best frame score in the video - EXTEND_MARGIN)
+```
+
+In short: frames above the cutoff start a clip, and the clip then spreads outward, one neighbouring frame at a time, as long as each next frame is above the lower extension cutoff. It stops at the first frame below it. For example, with a best frame of 0.34 the cutoff is 0.30 and the extension 0.28:
+
+```
+time (s)   0     2     4     6     8     10    12    14
+score     0.26  0.29  0.32  0.34  0.29  0.26  0.29  0.27
+          -     grow  match match grow  -     -     -
+```
+
+The clip covers 1–9 s instead of 3–7 s. The frame at 12 s scores above the extension but is not next to the clip, so it is left out.
+
+Frames elsewhere in the video still need the cutoff, so an unrelated scene that happens to score a little lower is not pulled in, and a video with no matching frame returns nothing. Chosen on the tuning videos and QVHighlights together, it raised F1 on QVHighlights by 0.063 (95% interval +0.030 to +0.097; recall 0.593 → 0.756, precision 0.670 → 0.637) and on the tuning videos by 0.012 (not measurable), and it keeps more precision than widening the margin to the same recall (see "Precision across videos" below). `search_query(..., extend_margin=None)` turns it off.
 
 Search reads the index without changing it. If a video was deleted from disk, run `index` to drop it from search results.
 
@@ -593,14 +616,14 @@ Results are saved to `data/qvh/results/results.json`, with every query's scores.
 
 ### Objects mode
 
-`src/evaluate_objects.py` measures Objects mode (`search_objects`), which shows YOLO detections directly as results and is not covered by the sentence-search evaluation. Sentence-search labels mark when a query's scene is visible, not every frame with an object, so Objects mode has its own labels: `objects_<sample>.json` next to each `queries_<sample>.json`.
+`src/evaluate_objects.py` measures Objects mode, which shows YOLO detections directly. It has its own labels, `objects_<sample>.json`, marking every range where each object is visible.
 
 ```bash
 python -m src.evaluate_objects --skip 0 1063 609 1735                            # tuning videos
 python -m src.evaluate_objects --eval-dir data/eval_holdout --skip 3328 3312 3483 3494 3923 3383   # held-out
 ```
 
-The first run for a video writes its template and stops. The template lists the COCO classes YOLO detected in the video (in at least 2 frames at confidence 0.25, most frames first), then three suggested controls, classes YOLO never detected there:
+The first run writes a template per video and stops. It lists the COCO classes YOLO detected there in at least 2 frames at confidence 0.25 (`"detected_frames"` is only a guide and is ignored), plus three suggested controls (classes never detected):
 
 ```json
 [
@@ -609,11 +632,9 @@ The first run for a video writes its template and stops. The template lists the 
 ]
 ```
 
-Using the contact sheets, fill in every range where each object is visible, as for queries. A detected class that is not really in the video (YOLO finds a horse in the husky video) is set to `"ranges": []`, so it becomes a control that measures false detections. Check that each suggested control is really absent, and delete objects not worth labelling (such as "person" in a video where someone is almost always on screen). `"detected_frames"` is only a guide and is ignored.
+Fill in the ranges from the contact sheets. A detected class that is not really there (a horse in the husky video) gets `"ranges": []` and becomes a control for false detections. Check that each suggested control is really absent, and delete objects not worth labelling, such as "person" in a video where someone is almost always on screen. Each object is then searched on its own video at cutoffs from 0.25 to 0.70 and scored frame by frame; results go to `results/objects_results.json`.
 
-Each object is then searched on its own video at confidence cutoffs from 0.25 to 0.70, and scored frame by frame: precision, recall, and F1 per object, macro averages per cutoff with a 95% interval (resampling videos, then objects), objects that return nothing, and controls that return nothing. This shows whether the current cutoff (`OBJECT_SEARCH_MIN_CONFIDENCE`, `0.5`) is a good choice: choose it on the tuning videos, and check it on the held-out ones. Results are saved to `results/objects_results.json` in the evaluation directory.
-
-**Results.** The four tuning videos have 29 labelled objects and 35 controls (including false detections such as a horse for the husky and a clock in the food video); the six held-out videos have 31 objects and 53 controls:
+**Results.** Tuning videos: 29 objects, 35 controls. Held-out videos: 31 objects, 53 controls.
 
 | | Cutoff | Precision | Recall | F1 (95% interval) | Objects returning nothing | Controls returning nothing |
 |---|---|---|---|---|---|---|
@@ -624,7 +645,7 @@ Each object is then searched on its own video at confidence cutoffs from 0.25 to
 | Held-out | 0.30 | 0.749 | 0.673 | 0.666 (0.550–0.852) | 1 | 31/53 |
 | **Held-out** | **0.50** (current) | 0.693 | 0.523 | 0.559 (0.415–0.787) | 5 | **42/53** |
 
-Lowering the cutoff to 0.30 gains 0.05 F1 on the tuning videos, well inside the interval, and lets 9 more controls through, so Objects mode keeps 0.5: it shows detections directly, and a wrong object costs more than a missed frame. The held-out videos agree: 0.25 gains 0.12 F1 but lets 14 more controls through. Misses come from objects YOLO rarely detects (the husky seen from behind: dog recall 0.15; the bench, skateboard, wine glass, and bottle are never found at 0.5) and from small tableware in busy kitchens (spoon, bottle, vase, the refrigerator in the family vlog: recall 0–0.33), while people, cows, cups, and tables are found well (F1 0.8–1.0). The remaining false detections at 0.5 are look-alikes: a horse for the husky, a clock and donuts in the food video, and, on the held-out videos, a frisbee in the pond and on the farm, a dog for the calf, and boats.
+Objects mode keeps 0.5: lower cutoffs gain some F1 (+0.05 on the tuning videos, within the interval; +0.12 held-out) but let 9–14 more controls through, and a wrong object costs more than a missed frame. People, cows, cups, and tables are found well (F1 0.8–1.0). Misses come from objects YOLO rarely detects (the husky seen from behind: dog recall 0.15; the bench, skateboard, wine glass, and bottle are never found at 0.5) and from small tableware in busy kitchens (spoon, bottle, vase, the refrigerator in the family vlog: recall 0–0.33). False detections at 0.5 are look-alikes: a horse for the husky, a clock and donuts in the food video, and, on the held-out videos, a frisbee in the pond and on the farm, a dog for the calf, and boats.
 
 ### TAO (Objects mode on a public dataset)
 
@@ -635,9 +656,7 @@ python -m src.evaluate_tao                 # 120 videos, about 180 MB
 python -m src.evaluate_tao --videos 60
 ```
 
-TAO's validation frames are one 82 GB zip on motchallenge.net. Zip files can be read from the middle, so only the labelled frames (one per second) of the chosen videos are downloaded, by HTTP range requests, and each video is rebuilt from them as a 1 fps `.mp4` in `data/tao/videos/`; the labels are downloaded to `data/tao/annotations/`. The videos are a seeded random sample from TAO's YFCC100M (varied user videos) and Charades (people at home) sources, the closest to FineVideo, and are indexed together in `data/tao/` like the other evaluation sets.
-
-TAO uses the LVIS vocabulary, so each COCO class is mapped to its TAO categories, including the subtypes YOLO detects as that class (`COCO_TO_TAO`: a pigeon is a COCO bird, a pickup truck a truck); hot dog and oven have no TAO category. A class is scored on a video where TAO labels it, frame by frame as in the hand-labelled evaluation, and is a control on a video where TAO checked that it is absent. Classes TAO marks as not labelled exhaustively in a video are left out there. TAO labels the objects that move at some point in the video, so an object that never moves (a cup left on a table) may be unlabelled: precision is a lower bound, while recall and controls are reliable. TAO's absent classes are a random draw of its vocabulary (zebra, kite, cow, ...), so its controls are far easier than the hand-picked ones. The data is for research use; TAO's videos keep their source datasets' terms (YFCC100M: Creative Commons per video; Charades: non-commercial).
+The script picks a seeded random sample of TAO's everyday videos (from its YFCC100M and Charades sources, the closest to FineVideo), downloads only their labelled frames (one per second) from TAO's 82 GB zip by HTTP range requests, rebuilds each as a 1 fps video in `data/tao/videos/`, and indexes them in `data/tao/`. Each COCO class is mapped to TAO's LVIS categories, including subtypes (`COCO_TO_TAO`: a pigeon is a bird). A class is scored frame by frame on videos where TAO labels it, and counts as a control on videos where TAO checked it is absent. TAO labels only objects that move, so a still object may be unlabelled: precision is a lower bound, while recall and controls are reliable. Its controls are random classes (zebra, kite, ...), so they are much easier than the hand-picked ones. The data is for research use only.
 
 **Results.** 120 videos, 2,208 frames; 99 have a class to score, giving 108 labelled (video, class) pairs over 17 COCO classes, and 129 controls. Person is 61 of the pairs, so scores are also given without it:
 
@@ -651,7 +670,7 @@ Person is found almost everywhere it is labelled (recall 0.95 at 0.5). The other
 
 ### Open-vocabulary detection (YOLO-World)
 
-YOLO11 knows only the 80 COCO classes, so it cannot help queries such as "bucket", "saucer", or "fishing rod". As an experiment, YOLO-World v2 (`yolov8s-worldv2.pt`) was run at index time with the 1,203 LVIS classes fixed in advance (setting them takes about 7 minutes once; the model saved with them loads in 0.2 s), on the same frames as the index. Query words were matched to LVIS class names and synonyms (singular or plural), and the minimum confidence (`0.10`) and weight (`0.03`) were tuned on the tuning videos and QVHighlights, with the floor, margin, and stand-out cutoff unchanged. The project still uses YOLO11. The sentence-search comparisons here and in the next section were made before clips grew (see [Match cutoff](#match-cutoff)), so their YOLO11 rows show the scores of that time; they compare detectors under the same rule, and Objects mode does not use clip growing.
+YOLO11 knows only the 80 COCO classes, so it cannot help queries such as "bucket", "saucer", or "fishing rod". As an experiment, YOLO-World v2 (`yolov8s-worldv2.pt`) was run at index time with the 1,203 LVIS classes fixed in advance (setting them takes about 7 minutes once; the model saved with them loads in 0.2 s), on the same frames as the index. Query words were matched to LVIS class names and synonyms (singular or plural), and the minimum confidence (`0.10`) and weight (`0.03`) were tuned on the tuning videos and QVHighlights, with the floor, margin, and stand-out cutoff unchanged. The project still uses YOLO11. The sentence-search comparisons here and in the next section were made before clips grew (see [Clip grouping](#clip-grouping)), so their YOLO11 rows show the scores of that time; they compare detectors under the same rule, and Objects mode does not use clip growing.
 
 **Search (F1 / mAP):**
 
