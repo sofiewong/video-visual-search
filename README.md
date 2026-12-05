@@ -203,9 +203,15 @@ cutoff(video) = max(SCORE_FLOOR, best frame score in the video - MATCH_MARGIN)
 
 CLIP scores can vary widely with query complexity, so a fixed threshold will let dozens of frames through for some queries and almost none for others. A cutoff relative to the best frame is used as a threshold. The floor ensures no clips will be returned if there are no valid matches. Each video gets its own cutoff, so a video where the query only appears briefly still returns its best clip.
 
-The trade-off is recall on broad queries. A query that matches much of a video, such as "trees" or "construction site", keeps only the frames close to its best one.
+**Growing clips.** The trade-off of a narrow margin is recall on broad queries: a scene that stays on screen, such as "cemetery" or "Lake", kept only the frames close to its best one, and a clip split wherever a frame in the middle dipped below the cutoff. So each clip then grows into its neighbouring frames that score within `EXTEND_MARGIN` (`0.06`) of the best frame (and at least the floor):
 
-The floor (`0.25`) and margin (`0.040`) are chosen for precision across a library rather than for the most recall (see "Precision across videos" in the evaluation below), and `YOLO_WEIGHT` (`0.03`) for the best macro F1. QVHighlights, 122 human-labelled queries on 120 videos (see "QVHighlights" below), prefers a margin of 0.055: it finds more of each moment there (F1 0.566 → 0.617), but lowers precision across the four hand-annotated videos from 0.734 to 0.627, so search keeps 0.040. The stand-out cutoff (`2.5`, below) is tuned on QVHighlights. In code, `search_query(..., floor=0.2, margin=0.06)` changes them for one search, and `search_query(..., threshold=0.3)` uses one fixed cutoff instead.
+```
+extend(video) = max(SCORE_FLOOR, best frame score in the video - EXTEND_MARGIN)
+```
+
+Every run of consecutive frames scoring at least `extend(video)` that contains a matching frame is returned as a whole. Frames elsewhere in the video still need the cutoff, so an unrelated scene that happens to score a little lower is not pulled in, and a video with no matching frame returns nothing. Chosen on the tuning videos and QVHighlights together, it raised F1 on QVHighlights by 0.063 (95% interval +0.030 to +0.097; recall 0.593 → 0.756, precision 0.670 → 0.637) and on the tuning videos by 0.012 (not measurable), and it keeps more precision than widening the margin to the same recall (see "Precision across videos" below). `search_query(..., extend_margin=None)` turns it off.
+
+The floor (`0.25`) and margin (`0.040`) are chosen for precision across a library rather than for the most recall (see "Precision across videos" in the evaluation below), and `YOLO_WEIGHT` (`0.03`) for the best macro F1. Before clips grew, QVHighlights (122 human-labelled queries on 120 videos, see "QVHighlights" below) preferred a margin of 0.055: it found more of each moment there (F1 0.566 → 0.617), but lowered precision across the four hand-annotated videos from 0.734 to 0.627. Growing clips gets more of that recall (QVHighlights F1 0.629) at less cost in precision (0.646). The stand-out cutoff (`2.5`, below) is tuned on QVHighlights. In code, `search_query(..., floor=0.2, margin=0.06, extend_margin=0.08)` changes them for one search, and `search_query(..., threshold=0.3)` uses one fixed cutoff instead.
 
 **Stand-out check.** Every prompt has a best frame in every video, even one the video never shows ("a cat sleeping on a sofa"), and CLIP's raw scores cannot tell the two apart: "man riding a bicycle" reaches 0.308 on a husky video, above many real matches. What differs is whether the best frame stands out. Each query is also scored on a fixed **reference set** of 660 frames (10 from each of 66 varied FineVideo videos, none of them in the library or the evaluation set; `src/reference.py`), and a video is only returned when its best CLIP score is at least `MIN_STAND_OUT` (`2.5`) standard deviations above the query's mean on those frames:
 
@@ -366,23 +372,23 @@ Every combination of prompt and cutoff, each with its own settings tuned jointly
 
 Templates help under either cutoff. The relative cutoff finds more, while the per-complexity thresholds reject more controls because they tune high (0.270–0.285). At the same rejection rate the relative cutoff still wins: with floor 0.28 it rejects 14/15 controls at F1 0.655, against 0.628.
 
-With the current settings (YOLO weight 0.03, floor 0.25, margin 0.040, stand-out 2.5), per video:
+With the current settings (YOLO weight 0.03, floor 0.25, margin 0.040, clips grown to 0.06, stand-out 2.5), per video:
 
 | Video | Macro F1 | mAP | CLIP only: F1 / mAP | Index time (extract + CLIP + YOLO) | Per frame |
 | --- | --- | --- | --- | --- | --- |
-| 0 (heavy equipment) | 0.525 | 0.735 | 0.591 / 0.694 | 5.2 s (1.7 + 2.2 + 1.3) | 50 ms |
-| 1063 (husky) | 0.501 | 0.682 | 0.482 / 0.701 | 5.8 s (1.9 + 2.5 + 1.4) | 44 ms |
-| 609 (food) | 0.877 | 0.927 | 0.877 / 0.894 | 4.4 s (1.5 + 1.8 + 1.1) | 43 ms |
-| 1735 (travel vlog) | 0.746 | 0.880 | 0.681 / 0.853 | 4.8 s (1.5 + 2.1 + 1.2) | 43 ms |
-| **All four** | **0.683** | **0.818** | 0.675 / 0.797 | **20.2 s** for 450 frames | **45 ms** |
+| 0 (heavy equipment) | 0.547 | 0.735 | 0.589 / 0.694 | 5.2 s (1.7 + 2.2 + 1.3) | 50 ms |
+| 1063 (husky) | 0.499 | 0.682 | 0.499 / 0.701 | 5.8 s (1.9 + 2.5 + 1.4) | 44 ms |
+| 609 (food) | 0.872 | 0.927 | 0.873 / 0.894 | 4.4 s (1.5 + 1.8 + 1.1) | 43 ms |
+| 1735 (travel vlog) | 0.783 | 0.880 | 0.788 / 0.853 | 4.8 s (1.5 + 2.1 + 1.2) | 43 ms |
+| **All four** | **0.695** | **0.818** | 0.706 / 0.797 | **20.2 s** for 450 frames | **45 ms** |
 
-Macro precision over all four videos is 0.772 and recall 0.685. Mean temporal IoU is 0.597: ranking is good (mAP 0.818), and the IoU gap comes from broad queries keeping only the frames near their best one, and from clips splitting where a frame in the middle of a scene dips below the cutoff. These scores are the same at stand-out 2.5 and 3.0: no real query here has a stand-out score between the two that changes its result.
+Macro precision over all four videos is 0.684 and recall 0.793 (0.772 and 0.685 before clips grew, F1 0.683). Mean temporal IoU is 0.617: ranking is good (mAP 0.818), and the IoU gap comes mostly from clips that grow past the labelled moment into similar neighbouring frames, and from broad queries whose scene is split by frames scoring below the extension. These scores are the same at stand-out 2.5 and 3.0: no real query here has a stand-out score between the two that changes its result.
 
-Index times were measured on an NVIDIA GeForce RTX 3050 Laptop GPU, with one frame sampled every 2 s. That indexes about 45 times faster than real time. YOLO adds about a quarter of the index time (1.1–1.4 s per video) for its +0.008 F1 and +0.021 mAP, neither measurable (see the intervals below). Search time is not included.
+Index times were measured on an NVIDIA GeForce RTX 3050 Laptop GPU, with one frame sampled every 2 s. That indexes about 45 times faster than real time. YOLO adds about a quarter of the index time (1.1–1.4 s per video) for its −0.011 F1 and +0.021 mAP, neither measurable (see the intervals below). Search time is not included.
 
 The food video is the easiest. Its segments are short, each shows one food up close, and the narration's topics change cleanly. It is also where YOLO helps most: its food classes appear in few frames each (pizza in 9 of 101, cake in 13) and are detected reliably. "slice of carrot cake on a plate" goes from AP 0.81 with CLIP alone to 1.00, and "potato chips in a glass bowl" from AP 0.64 to 1.00.
 
-On the travel vlog, distinct scenes are found exactly: "man in a plaid shirt", "man wearing a blue beanie", "glass office building with a dinosaur sculpture", and "black and white photo of two men sitting" all score F1 1.00, and YOLO's traffic light class lifts "traffic lights" from F1 0.46 to 0.86. Its weak spot is look-alikes in a video full of similar stone. "large granite monument with four stone columns" scores F1 0.33 (AP 0.18): every frame of the cemetery shows grey stone monuments, and CLIP does not count columns. Broad queries lose recall as on the other videos: "cemetery" covers most of the video but returns 31% of it (61% at the QVHighlights-preferred margin of 0.055, which in exchange drops "dog drinking from a water fountain" from F1 1.00 to 0.29 by also returning neighbouring frames).
+On the travel vlog, distinct scenes are found exactly: "man in a plaid shirt", "man wearing a blue beanie", "glass office building with a dinosaur sculpture", and "black and white photo of two men sitting" all score F1 1.00, and YOLO's traffic light class lifts "traffic lights" from F1 0.46 to 0.55. Its weak spot is look-alikes in a video full of similar stone. "large granite monument with four stone columns" scores F1 0.30 (AP 0.18): every frame of the cemetery shows grey stone monuments, and CLIP does not count columns. Growing clips helps broad queries most: "cemetery" covers most of the video and now returns 56% of it (31% before; precision 0.98). It costs precision on short moments next to similar footage: "dog drinking from a water fountain" grows into the frames around the fountain (F1 1.00 → 0.50).
 
 When the relative cutoff replaced the per-complexity thresholds, the gain on the first two videos mostly went to queries whose frames ranked well but were swamped at a fixed threshold (F1 at the settings of that time, before the floor, video margin, and stand-out check were added):
 
@@ -404,7 +410,7 @@ YOLO does little or harms when its class is everywhere (a person in 63 of 105 fr
 
 **Controls: 16 of 20 return nothing** (18 at the earlier stand-out cutoff of 3.0, which also rejected "man riding a bicycle" on the travel vlog and on sample 0; at 2.5 both pass the check). The failures are near misses:
 
-- "man riding a bicycle" on the husky video: 28 frames, best score 0.308, stand-out 4.2. The first-person shots moving along streets and paths look like riding to CLIP.
+- "man riding a bicycle" on the husky video: 53 frames (28 before clips grew), best score 0.308, stand-out 4.2. The first-person shots moving along streets and paths look like riding to CLIP.
 - "man riding a bicycle" on the travel vlog (11 frames, 0.271) and on sample 0 (2 frames, 0.260).
 - "excavator digging dirt" on the husky video: 4 frames, 0.281, stand-out 3.2. The dog park and field are bare dirt.
 
@@ -428,62 +434,64 @@ The stand-out check rejects only one of them, because in these videos the prompt
 
 | Score | Mean | By query | By video |
 |---|---|---|---|
-| Precision | 0.772 | 0.684–0.855 | 0.587–0.906 |
-| Recall | 0.685 | 0.594–0.769 | 0.479–0.853 |
-| F1 | 0.683 | 0.602–0.759 | 0.492–0.837 |
+| Precision | 0.684 | 0.589–0.775 | 0.496–0.831 |
+| Recall | 0.793 | 0.710–0.868 | 0.599–0.938 |
+| F1 | 0.695 | 0.612–0.774 | 0.499–0.845 |
 | mAP | 0.818 | 0.757–0.874 | 0.688–0.917 |
-| IoU | 0.597 | 0.507–0.684 | 0.392–0.773 |
+| IoU | 0.617 | 0.526–0.706 | 0.401–0.787 |
 
 | Paired difference | Mean | By query | By video |
 |---|---|---|---|
-| F1, CLIP + YOLO minus CLIP alone | +0.008 | −0.039 to +0.054 | −0.061 to +0.068 |
+| F1, CLIP + YOLO minus CLIP alone | −0.011 | −0.055 to +0.029 | −0.064 to +0.032 |
 | AP, CLIP + YOLO minus CLIP alone | +0.021 | −0.003 to +0.048 | −0.015 to +0.051 |
 | F1, with minus without the stand-out check | −0.006 | −0.017 to 0.000 | −0.025 to 0.000 |
 
-With four videos, F1 could plausibly be anywhere from about 0.49 to 0.84 on new videos of this kind: which videos are in the set matters more than which queries. YOLO's effect is not measurable in F1 (its interval spans 0 on both sides) and only borderline in AP, so it is best described as a small, uncertain improvement in ranking. The stand-out check costs at most about 0.02 F1 on real queries. Differences of 0.01 or so between settings elsewhere in this README, such as between the floors and margins in the tuning tables, are well inside these intervals and are not evidence that one setting is better.
+With four videos, F1 could plausibly be anywhere from about 0.50 to 0.85 on new videos of this kind: which videos are in the set matters more than which queries. YOLO's effect is not measurable in F1 (its interval spans 0 on both sides) and only borderline in AP, so it is best described as a small, uncertain improvement in ranking. The stand-out check costs at most about 0.02 F1 on real queries. Differences of 0.01 or so between settings elsewhere in this README, such as between the floors and margins in the tuning tables, are well inside these intervals and are not evidence that one setting is better.
 
-No floor separates real queries from controls: the weakest real queries' best frames score about 0.25–0.28, while controls reach 0.308. At weight 0.03 and margin 0.040, each query scored on its own video (without the stand-out check; the evaluation's sweeps and tuning leave it out):
+No floor separates real queries from controls: the weakest real queries' best frames score about 0.25–0.28, while controls reach 0.308. At weight 0.03, margin 0.040, and clips grown to 0.06, each query scored on its own video (without the stand-out check; the evaluation's sweeps and tuning leave it out):
 
 | Floor | Precision | F1, real queries | Controls returning nothing | Real queries that return nothing |
 | --- | --- | --- | --- | --- |
-| 0.24 | 0.797 | 0.697 | 14/20 | 0 |
-| **0.25** (current) | 0.776 | 0.688 | 16/20 | 3 |
-| 0.26 | 0.762 | 0.675 | 17/20 | 5 |
-| 0.28 | 0.748 | 0.652 | 19/20 | 7 |
-| 0.30 | 0.680 | 0.567 | 20/20 | 13 |
+| 0.24 | 0.710 | 0.711 | 14/20 | 0 |
+| **0.25** (current) | 0.687 | 0.701 | 16/20 | 3 |
+| 0.26 | 0.681 | 0.692 | 17/20 | 5 |
+| 0.28 | 0.696 | 0.685 | 19/20 | 7 |
+| 0.30 | 0.668 | 0.604 | 20/20 | 13 |
 
-Scored on its own video, a higher floor removes results from the weakest queries, and a query that returns nothing counts as precision 0, so precision and F1 both fall as the floor rises. The three queries lost at 0.25 are one-word ones whose best frames score close to the floor: "women" (0.258), "trees" (0.249), and "tunnel" (0.281, where the margin leaves a single frame, too few for a clip). Across a library the floor pays off, as the next section shows.
+Scored on its own video, a higher floor removes results from the weakest queries, and a query that returns nothing counts as precision 0, so F1 falls as the floor rises. The three queries lost at 0.25 are one-word ones whose best frames score close to the floor: "women" (0.258), "trees" (0.249), and "tunnel" (0.281, where the margin leaves a single frame, too few for a clip). Across a library the floor pays off, as the next section shows.
 
 **Precision across videos.** The app searches every indexed video at once, which the per-video scores above do not measure: a query can also return frames from a video that never shows it. Searching each query over all four videos together, with every frame outside the query's own video counted as a false positive (strict, since a few generic queries such as "trees" do appear in more than one video), and the video margin (`VIDEO_MARGIN`, `0.02`) on:
 
-| Floor | Margin | Stand-out | Precision | Recall | F1 | Real queries that return nothing | Controls that return clips |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 0.24 | 0.045 | off | 0.693 | 0.720 | 0.653 | 0 | 16/20 |
-| 0.25 | 0.040 | off | 0.736 | 0.682 | 0.657 | 0 | 12/20 |
-| **0.25** | **0.040** | **2.5** (current) | 0.734 | 0.667 | 0.653 | 0 | 12/20 |
-| 0.25 | 0.040 | 3.0 | **0.749** | 0.667 | **0.666** | 2 | 12/20 |
-| 0.25 | 0.055 | off | 0.628 | **0.781** | 0.647 | 0 | 12/20 |
-| 0.25 | 0.055 | 2.5 | 0.627 | 0.766 | 0.645 | 0 | 12/20 |
-| 0.25 | 0.055 | 3.0 | 0.635 | 0.766 | 0.653 | 2 | 12/20 |
+| Floor | Margin | Clips grown to | Stand-out | Precision | Recall | F1 | Real queries that return nothing | Controls that return clips |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0.24 | 0.045 | 0.06 | off | 0.626 | **0.813** | 0.653 | 0 | 16/20 |
+| 0.25 | 0.040 | 0.06 | off | 0.647 | 0.791 | 0.668 | 0 | 12/20 |
+| **0.25** | **0.040** | **0.06** | **2.5** (current) | 0.646 | 0.776 | 0.666 | 0 | 12/20 |
+| 0.25 | 0.040 | 0.06 | 3.0 | 0.661 | 0.776 | **0.678** | 2 | 12/20 |
+| 0.25 | 0.030 | 0.06 | 2.5 | 0.675 | 0.740 | 0.671 | 0 | 12/20 |
+| 0.25 | 0.020 | 0.06 | 2.5 | 0.692 | 0.699 | 0.660 | 1 | 12/20 |
+| 0.25 | 0.040 | — (before) | 2.5 | **0.734** | 0.667 | 0.653 | 0 | 12/20 |
+| 0.25 | 0.055 | — | off | 0.628 | 0.781 | 0.647 | 0 | 12/20 |
+| 0.25 | 0.055 | — | 2.5 | 0.627 | 0.766 | 0.645 | 0 | 12/20 |
 
-**Why search keeps margin 0.040.** Searched across the four hand-annotated videos together, the margin of 0.055 that QVHighlights prefers lowers precision from 0.734 to 0.627 and raises recall from 0.667 to 0.766, for about the same F1 (0.653 → 0.645, within the intervals above): more of each real moment is returned, and so are more frames from videos that do not show the query. In an app that searches a whole library, unrelated clips cost more than a few missed frames of a moment that was found, so search keeps 0.040. The stand-out cutoff of 2.5 costs a little precision here against 3.0 (0.734 against 0.749), but on QVHighlights 3.0 wrongly rejects about one real query in nine (see below). Controls that return clips stay at 12/20 in this table because several controls are, by design, content from another evaluation video ("excavator digging dirt" is a control for the husky video but appears in the heavy-equipment video), and finding them there is correct.
+**Margin and clip growing.** Searched across the four hand-annotated videos together, a wider margin finds more of each real moment, and also more frames from videos that do not show the query: the margin of 0.055 that QVHighlights preferred lowered precision from 0.734 to 0.627 for recall 0.766, about the same F1. Growing clips reaches more recall (0.776) at higher precision (0.646), because only frames next to a match can join, so it replaced that wider margin. It still trades precision for recall against the narrow margin alone (0.734 → 0.646 and 0.667 → 0.776, F1 0.653 → 0.666); search accepts that so a scene is returned whole rather than as its best few seconds. A narrower margin with growing (0.030 or 0.020) moves back toward precision at about the same F1. The stand-out cutoff of 2.5 costs a little precision here against 3.0 (0.646 against 0.661), but on QVHighlights 3.0 wrongly rejects about one real query in nine (see below). Controls that return clips stay at 12/20 in this table because several controls are, by design, content from another evaluation video ("excavator digging dirt" is a control for the husky video but appears in the heavy-equipment video), and finding them there is correct.
 
 On a separate check of every (query, video) pair, whether the video's best frame passes, the stand-out check at the previous cutoff of 3.0 keeps 53 of 57 real matches while the wrong videos that pass fall from 84 of 191 (floor only) to 27, and controls from 6 of 20 to 2.
 
-Floor 0.25 cuts false positives across videos compared with 0.24 (four fewer controls returning clips) at the same F1, which is why search keeps it. Higher floors reject no more controls, and requiring 3 frames per clip instead of 2 drops precision to about 0.52, because short real moments disappear. Turning the video margin off drops precision to 0.43, and tightening it to 0.01 drops the right video for more queries.
+Floor 0.25 cuts false positives across videos compared with 0.24 (four fewer controls returning clips) at a higher F1, which is why search keeps it. Higher floors reject no more controls. Before clips grew, requiring 3 frames per clip instead of 2 dropped precision to about 0.52, because short real moments disappear; turning the video margin off dropped precision to 0.43, and tightening it to 0.01 dropped the right video for more queries.
 
-The cross-video check (macro F1; settings tuned on the other three videos, scored on the one left out):
+The cross-video check (macro F1; settings tuned on the other three videos, scored on the one left out; clips grown to 0.06 throughout):
 
 | Video | Current settings | Tuned on the other videos | Tuned on itself |
 | --- | --- | --- | --- |
-| 0 | 0.552 | 0.568 | 0.666 |
-| 1063 | 0.501 | 0.345 | 0.556 |
-| 609 | 0.877 | 0.853 | 0.930 |
-| 1735 | 0.746 | 0.698 | 0.814 |
+| 0 | 0.574 | 0.599 | 0.656 |
+| 1063 | 0.499 | 0.348 | 0.595 |
+| 609 | 0.872 | 0.890 | 0.930 |
+| 1735 | 0.783 | 0.734 | 0.832 |
 
-(These sweeps leave out the stand-out check, so sample 0's current score is higher than in the per-video table.) Tuned for F1 on any three videos, the floor and margin stay close together (0.24–0.25 and 0.045–0.050), close to the current 0.25 and 0.040. The YOLO weight is not stable: tuned without sample 1063 it lands on 0.15, which drops sample 1063 to 0.345, since YOLO misses the husky in most of its frames.
+(These sweeps leave out the stand-out check, so sample 0's current score is higher than in the per-video table.) Tuned for F1 on any three videos, the floor stays at 0.21–0.25 and the margin at 0.035, just below the current 0.040: with clips growing, the margin only has to pick the frames that start a clip. The YOLO weight is not stable: tuned without sample 1063 it lands on 0.15, which drops sample 1063 to 0.348, since YOLO misses the husky in most of its frames.
 
-Joint tuning for F1 within each video finds weight 0.06, floor 0.25, margin 0.050 (F1 0.709, mAP 0.814, 13/20 controls), against 0.688, 0.818, and 16/20 for the current settings (without the stand-out check). Search keeps the narrower margin for precision across a library (above). With 57 queries on four videos, treat the tuned values as a reasonable default rather than a general result; QVHighlights, with twice as many queries on thirty times as many videos, is the larger check.
+Joint tuning for F1 within each video finds weight 0.04, floor 0.24, margin 0.020 (F1 0.729, mAP 0.820, 14/20 controls), against 0.701, 0.818, and 16/20 for the current settings (without the stand-out check). A narrower margin works because growing then recovers the rest of each scene; across a library it gives about the same F1 as the current 0.040 (above). Search keeps 0.040 rather than re-tune on 57 queries. With 57 queries on four videos, treat the tuned values as a reasonable default rather than a general result; QVHighlights, with twice as many queries on thirty times as many videos, is the larger check.
 
 Results are saved to `data/eval/results/`:
 
@@ -517,21 +525,21 @@ The 84 queries and 28 controls are searched together, each query scored on its o
 
 | | Pond | Tea | Farm | Woods | Family | Hike | All six | Tuning videos |
 |---|---|---|---|---|---|---|---|---|
-| Macro F1 | 0.225 | 0.584 | 0.168 | 0.496 | 0.504 | 0.645 | **0.449** (0.375–0.522) | 0.683 |
+| Macro F1 | 0.211 | 0.577 | 0.179 | 0.519 | 0.521 | 0.642 | **0.455** (0.382–0.528) | 0.695 |
 | mAP | 0.495 | 0.761 | 0.786 | 0.690 | 0.770 | 0.759 | **0.714** (0.657–0.769) | 0.818 |
-| Precision / recall | | | | | | | 0.534 / 0.532 | 0.772 / 0.685 |
-| IoU | | | | | | | 0.358 | 0.597 |
+| Precision / recall | | | | | | | 0.484 / 0.633 | 0.684 / 0.793 |
+| IoU | | | | | | | 0.366 | 0.617 |
 | Controls returning nothing | 3/4 | 1/4 | 3/5 | 3/5 | 2/5 | 2/5 | 14/28 | 16/20 |
 
-(95% intervals by query; by video they are wider, F1 0.287–0.590 and mAP 0.615–0.795.) This is the fairest estimate of how search does on new videos, and it is well below the tuning set. Ranking still works (mAP 0.714 against 0.101 for random frames); the cutoff deciding how many frames to return is what carries over worst:
+(95% intervals by query; by video they are wider, F1 0.289–0.593 and mAP 0.615–0.795.) This is the fairest estimate of how search does on new videos, and it is well below the tuning set. Growing clips changed it little: F1 0.449 → 0.455 (+0.006, −0.030 to +0.043), recall 0.532 → 0.633, precision 0.534 → 0.484. Ranking still works (mAP 0.714 against 0.101 for random frames); the cutoff deciding how many frames to return is what carries over worst:
 
-- **Moments shorter than a clip cannot be returned.** A clip needs at least 2 matching frames in a video of 6 or more frames, so a moment shown in only one sampled frame (a 2-second shot) is never returned, however well it ranks. Eight queries are like this, mostly from the quick montages of the farm video ("pig", "chickens", "putting on boots", "family posing for a photo", ...), and "plate of curry and naan bread" and "penne pasta": all eight rank the right frame first (AP 1.00) and score F1 0. Without them, F1 is 0.496 (farm 0.168 → 0.313). Fast-cut vlogs are where this matters.
-- **Short, plain object names on the pond video.** "Measuring board", "Gate", "Truck", "Bucket", "Fish trap", and "saucer" score F1 0–0.21, though several rank well ("Gate" AP 0.58, "Lake" 0.83). "Lake" and "saucepan" return only correct frames (precision 1.00) but few of them (recall 0.19 and 0.08): the scene is on screen for most of the video, and only frames near the best one are kept. Full descriptions do far better ("chopping herbs" F1 1.00, "water" 0.88, "pouring tea into a cup" 0.67).
-- **Near-miss controls pass, as on the husky video.** In the tea video, "a bowl of cereal with milk" matches 59 frames of chopped rosemary floating in the pot and "tomato soup" 40 frames of the brewing tea; "person digging a hole" matches 27 frames of the pond manager crouching on bare ground, "a dog running in a field" 24 frames of the calf, "cows grazing in a field" 18 frames of the woods, and "people swimming in a pool" 13 frames of the lantern festival on the water. Only half of the controls return nothing.
+- **Moments shorter than a clip cannot be returned.** A clip needs at least 2 matching frames in a video of 6 or more frames, so a moment shown in only one sampled frame (a 2-second shot) is never returned, however well it ranks; growing does not help, because its neighbours are other shots. Eight queries are like this, mostly from the quick montages of the farm video ("pig", "chickens", "putting on boots", "family posing for a photo", ...), and "plate of curry and naan bread" and "penne pasta": all eight rank the right frame first (AP 1.00) and score F1 0. Without them, F1 is 0.503 (farm 0.179 → 0.332). Fast-cut vlogs are where this matters.
+- **Short, plain object names on the pond video.** "Measuring board", "Gate", "Truck", "Bucket", "Fish trap", and "saucer" score F1 0–0.21, though several rank well ("Gate" AP 0.58, "Lake" 0.83). "Lake" and "saucepan" return only correct frames (precision 1.00) but few of them (recall 0.19 and 0.18): the scene is on screen for most of the video, but its frames score unevenly, so growing stops early. Full descriptions do far better ("chopping herbs" F1 0.81, "water" 0.79, "pouring tea into a cup" 0.60, all with recall 1.00).
+- **Near-miss controls pass, as on the husky video.** In the tea video, "a bowl of cereal with milk" matches 60 frames of chopped rosemary floating in the pot and "tomato soup" 40 frames of the brewing tea; "person digging a hole" matches 59 frames of the pond manager crouching on bare ground, "a dog running in a field" 48 frames of the calf, "cows grazing in a field" 25 frames of the woods, and "people swimming in a pool" 13 frames of the lantern festival on the water. Growing makes these failures larger but not more frequent: only half of the controls return nothing, as before.
 - **The stand-out check** costs 0.008 F1 (it rejected "Gate" and "Truck" on the pond video, which would score 0.15 and 0.53 without it).
-- **YOLO** again changes little: F1 −0.007 (−0.036 to +0.012) and AP +0.014 (+0.001 to +0.028).
+- **YOLO** again changes little: F1 −0.007 (−0.039 to +0.016) and AP +0.014 (+0.001 to +0.028).
 
-Tuned on these six videos, the best settings would be weight 0.00, floor 0.22, and margin 0.045 (F1 0.501), with only 5 of 28 controls returning nothing: the same trade as on the first two held-out videos alone (F1 0.512, 1 of 8 controls). Tuned on the other five videos, each video's F1 barely changes (within ±0.05) except the pond video's (0.28 → 0.42). Search keeps its settings; the held-out scores are reported as they are.
+Tuned on these six videos, the best settings would be weight 0.02, floor 0.18, and margin 0.020 (F1 0.540), with none of the 28 controls returning nothing: the same trade as before, recall bought with controls. Tuned on the other five videos, the hike and pond videos gain (0.64 → 0.76 and 0.27 → 0.33) and the others change by less than 0.07. Search keeps its settings; the held-out scores are reported as they are.
 
 Results are saved to `data/eval_holdout/results/`, in the same layout as `data/eval/results/`.
 
@@ -546,25 +554,25 @@ python -m src.evaluate_qvh --videos 200
 
 The official video archive is a single 144 GB `.tar.gz`, which cannot be read from the middle, so the videos are streamed from its start and kept until `--videos` of them are saved. The archive is in random order, so they are a random sample. Only videos with published labels (the train and val splits; the test split's are withheld) are kept; since search is not trained, using train-split labels for evaluation is fine. All of them are indexed together in `data/qvh/`. Each query is scored on its own video as in the hand-annotated evaluation, and also with QVHighlights' standard **R1@0.5 / R1@0.7**: whether search's top clip overlaps a labelled moment with an IoU of at least 0.5 or 0.7. The floor, margin, and YOLO weight are tuned with the same sweeps, and a **2-fold check** tunes on half of the YouTube videos and scores the other half. Every query really appears in its video, so the stand-out check is measured by how many real queries it wrongly rejects. The dataset is for research use only (annotations CC BY-NC-SA 4.0).
 
-On 120 videos (8,956 frames, 122 queries; 95% bootstrap intervals by query), with the current settings (margin 0.040, stand-out 2.5), the margin QVHighlights prefers, and the earlier stand-out cutoff:
+On 120 videos (8,956 frames, 122 queries; 95% bootstrap intervals by query), with the current settings (margin 0.040, clips grown to 0.06, stand-out 2.5), and, before clips grew, the same margin and the wider margin QVHighlights then preferred:
 
-| Score | Current | 95% interval | Margin 0.055, stand-out 2.5 | Margin 0.040, stand-out 3.0 |
+| Score | Current | 95% interval | Before: margin 0.040 | Before: margin 0.055 |
 |---|---|---|---|---|
-| Precision | **0.670** | 0.609–0.731 | 0.619 | 0.638 |
-| Recall | 0.593 | 0.537–0.650 | **0.754** | 0.545 |
-| F1 | 0.566 | 0.515–0.616 | **0.617** | 0.531 |
+| Precision | 0.637 | 0.579–0.692 | **0.670** | 0.619 |
+| Recall | **0.756** | 0.704–0.806 | 0.593 | 0.754 |
+| F1 | **0.629** | 0.580–0.676 | 0.566 | 0.617 |
 | mAP | 0.707 | 0.662–0.751 | 0.707 | 0.707 |
-| IoU | 0.453 | 0.403–0.504 | **0.500** | 0.426 |
-| R1@0.5 | 0.344 | 0.262–0.426 | **0.459** | 0.328 |
-| R1@0.7 | 0.270 | 0.197–0.352 | **0.320** | 0.262 |
+| IoU | **0.516** | 0.464–0.567 | 0.453 | 0.500 |
+| R1@0.5 | 0.451 | 0.361–0.541 | 0.344 | **0.459** |
+| R1@0.7 | 0.311 | 0.230–0.393 | 0.270 | **0.320** |
 
-The queries are longer and more specific than the hand-annotated ones (98 of 122 are complex, such as "A girl and her mother cooked while talking with each other on facetime."), and complex queries are the hardest (F1 0.542 and R1@0.5 0.276, against 0.663 and 0.625 for moderate). Across the library of 120 videos, the query's own video is ranked first for 47% of queries (a random pick: 0.8%) and returned for 75%, with 3.45 other videos returned per query (unlabelled, so not all wrong; 77% and 3.75 at margin 0.055).
+Growing clips raised F1 by 0.063 (95% interval +0.030 to +0.097), slightly more than the wider margin did, while keeping the narrow margin that precision across a library needs. The queries are longer and more specific than the hand-annotated ones (98 of 122 are complex, such as "A girl and her mother cooked while talking with each other on facetime."), and complex queries are the hardest (F1 0.614 and R1@0.5 0.418, against 0.689 and 0.583 for moderate). Across the library of 120 videos, the query's own video is ranked first for 47% of queries (a random pick: 0.8%) and returned for 77%, with 3.74 other videos returned per query (unlabelled, so not all wrong).
 
 What it showed about the settings, on far more independent videos than the hand-annotated set:
 
-- **The stand-out check at 3.0 cost measurable F1.** It wrongly rejected 10.7% of real queries (2.5 rejects 3.3%), and F1 rose from 0.531 to 0.566 at 2.5 (+0.035, 95% interval +0.012 to +0.063) and to 0.582 without the check (+0.051, +0.022 to +0.086). On the global controls, 2.5 rejects exactly as many as 3.0 (11 of 18 return nothing at both; 10 without the check), so search uses 2.5. On the hand-annotated videos, 3.0 rejects two more per-video controls (18 of 20 against 16) and gives slightly better precision across videos (0.749 against 0.734).
-- **A wider match margin finds more of each moment.** Tuned on either half of the videos, the best margin was 0.055–0.065 (floor 0.24–0.25), and it raised F1 on the other half by about 0.02 (0.575 → 0.598 and 0.591 → 0.615); at margin 0.055, F1 is 0.617 and R1@0.5 0.459. Here a wider margin costs little precision, because each query is scored on its own video, where it really appears. Across a library it also returns more frames from videos that do not show the query, which is why search keeps 0.040 (see "Precision across videos").
-- **YOLO makes no measurable difference.** F1 stays within 0.574–0.582 for weights 0 to 0.06, and its AP gain is +0.006 (−0.003 to +0.014), as on the hand-annotated videos.
+- **The stand-out check at 3.0 cost measurable F1.** It wrongly rejects 10.7% of real queries (2.5 rejects 3.3%). Before clips grew, F1 rose from 0.531 at 3.0 to 0.566 at 2.5 (+0.035, 95% interval +0.012 to +0.063) and to 0.582 without the check. On the global controls, 2.5 rejects exactly as many as 3.0 (11 of 18 return nothing at both; 10 without the check), so search uses 2.5. On the hand-annotated videos, 3.0 rejects two more per-video controls (18 of 20 against 16) and gives slightly better precision across videos (0.661 against 0.646).
+- **Settings tuned here carry over.** Tuned on either half of the YouTube videos, the best margin is 0.030–0.040 (floor 0.22) with clips growing, and it changes F1 on the other half by +0.005 and +0.019 (0.632 → 0.637 and 0.662 → 0.681). Before clips grew, the halves preferred margins of 0.055–0.065; growing now supplies that recall.
+- **YOLO makes no measurable difference.** F1 stays within 0.624–0.650 for weights 0 to 0.06, and its AP gain is +0.006 (−0.003 to +0.014), as on the hand-annotated videos.
 
 Results are saved to `data/qvh/results/results.json`, with every query's scores.
 
@@ -628,14 +636,14 @@ Person is found almost everywhere it is labelled (recall 0.95 at 0.5). The other
 
 ### Open-vocabulary detection (YOLO-World)
 
-YOLO11 knows only the 80 COCO classes, so it cannot help queries such as "bucket", "saucer", or "fishing rod". As an experiment, YOLO-World v2 (`yolov8s-worldv2.pt`) was run at index time with the 1,203 LVIS classes fixed in advance (setting them takes about 7 minutes once; the model saved with them loads in 0.2 s), on the same frames as the index. Query words were matched to LVIS class names and synonyms (singular or plural), and the minimum confidence (`0.10`) and weight (`0.03`) were tuned on the tuning videos and QVHighlights, with the floor, margin, and stand-out cutoff unchanged. The project still uses YOLO11.
+YOLO11 knows only the 80 COCO classes, so it cannot help queries such as "bucket", "saucer", or "fishing rod". As an experiment, YOLO-World v2 (`yolov8s-worldv2.pt`) was run at index time with the 1,203 LVIS classes fixed in advance (setting them takes about 7 minutes once; the model saved with them loads in 0.2 s), on the same frames as the index. Query words were matched to LVIS class names and synonyms (singular or plural), and the minimum confidence (`0.10`) and weight (`0.03`) were tuned on the tuning videos and QVHighlights, with the floor, margin, and stand-out cutoff unchanged. The project still uses YOLO11. The sentence-search comparisons here and in the next section were made before clips grew (see [Match cutoff](#match-cutoff)), so their YOLO11 rows show the scores of that time; they compare detectors under the same rule, and Objects mode does not use clip growing.
 
 **Search (F1 / mAP):**
 
 | | Held-out (6 videos) | Tuning videos | QVHighlights |
 |---|---|---|---|
 | CLIP only | 0.454 / 0.701 | 0.660 / 0.797 | 0.572 / 0.702 |
-| YOLO11, COCO (current) | 0.449 / **0.714** | 0.683 / **0.818** | 0.566 / 0.707 |
+| YOLO11, COCO (current detector) | 0.449 / **0.714** | 0.683 / **0.818** | 0.566 / 0.707 |
 | YOLO-World, LVIS | **0.463** / 0.710 | **0.685** / 0.804 | **0.572** / **0.708** |
 | Queries with a detector class (COCO → LVIS) | 33 → 55 of 84 | 31 → 37 of 57 | 98 → 102 of 122 |
 
@@ -681,7 +689,7 @@ A second way to get more classes is a fixed-vocabulary detector trained on a lar
 
 | | Held-out (6 videos) | Tuning videos | QVHighlights |
 |---|---|---|---|
-| YOLO11, COCO (current) | 0.449 | 0.683 | 0.566 |
+| YOLO11, COCO (current detector) | 0.449 | 0.683 | 0.566 |
 | YOLOv8s, Open Images | 0.456 | 0.705 | 0.578 |
 | Difference | +0.007 (−0.017 to +0.038) | +0.022 (−0.007 to +0.056) | +0.013 (−0.005 to +0.031) |
 | Queries with a detector class | 33 → 82 of 84 | 31 → 54 of 57 | 98 → 122 of 122 |

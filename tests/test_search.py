@@ -247,6 +247,30 @@ def test_match_thresholds_are_per_video() -> None:
     assert cutoffs == {"a": pytest.approx(0.25), "b": pytest.approx(0.24)}
 
 
+def test_extension_thresholds_follow_each_videos_best_frame() -> None:
+    records = [asdict(make_record(v, n * 60)) for v in "abc" for n in range(2)]
+    scores = np.array([0.40, 0.30, 0.28, 0.20, 0.50, 0.10])
+    cutoffs = {"a": 0.36, "b": 0.25, "c": float("inf")}
+    extend = search.extension_thresholds(records, scores, cutoffs, floor=0.25, extend_margin=0.06)
+    #a: best 0.40 - 0.06; b: held at the floor, never above its cutoff; c matches nothing
+    assert extend == {"a": pytest.approx(0.34), "b": pytest.approx(0.25)}
+
+
+def test_search_query_grows_clips_into_neighbouring_frames(index_dir: Path) -> None:
+    class FadingEncoder(FakeEncoder):
+        """Scores the bicycle frames 0.8 and the cat frames 0.75."""
+
+        def encode_text(self, query):
+            return (unit(0) * 0.8 + unit(1) * 0.75).reshape(1, -1)
+
+    #the cat frames (16 s after the bicycle clip) are within EXTEND_MARGIN of the best frame
+    #but not next to a match, so they still need MATCH_MARGIN on their own
+    for extend_margin in (0.06, None):
+        [video] = search_query("x", index_dir=index_dir, encoder=FadingEncoder(), margin=0.04,
+                               extend_margin=extend_margin)
+        assert [c["start_sec"] for c in video["clips"]] == [0.0]
+
+
 def test_match_thresholds_drop_videos_far_below_the_best() -> None:
     records = [asdict(make_record("a", 0)), asdict(make_record("b", 0)), asdict(make_record("c", 0))]
     cutoffs = match_thresholds(records, np.array([0.30, 0.28, 0.26]), floor=0.24, margin=0.05,

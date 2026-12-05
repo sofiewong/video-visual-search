@@ -21,11 +21,21 @@ from src.reference import load_reference_embeddings
 # fits each query; the floor keeps a video that does not show the query at
 # all from returning its least-bad frames. Chosen for precision when every
 # query is searched across the four hand-annotated videos at once, which is
-# how the app searches a library. QVHighlights (python -m src.evaluate_qvh)
-# prefers 0.055: it raises F1 there by about 0.09 and recall by about 0.2,
-# but lowers precision across the hand-annotated videos from 0.734 to 0.627.
+# how the app searches a library. Before clips grew (EXTEND_MARGIN, below),
+# QVHighlights (python -m src.evaluate_qvh) preferred 0.055, which lowered
+# precision across the hand-annotated videos from 0.734 to 0.627; growing
+# clips now supplies that recall at less cost.
 SCORE_FLOOR = 0.25
 MATCH_MARGIN = 0.040
+# Each clip then grows into its neighbouring frames that score within
+# EXTEND_MARGIN of the best frame (and at least SCORE_FLOOR), so a scene
+# that stays on screen is returned whole, while frames elsewhere in the video
+# still need MATCH_MARGIN. Chosen on the tuning videos and QVHighlights
+# together: it raised QVHighlights F1 by 0.063 (95% interval 0.030-0.097),
+# and keeps more precision than widening MATCH_MARGIN to the same recall.
+# Searched across the hand-annotated videos it trades precision for recall
+# (0.734 -> 0.646 and 0.667 -> 0.776).
+EXTEND_MARGIN = 0.06
 # A video is only returned when its best frame is within VIDEO_MARGIN of the
 # best frame across all videos. With many videos indexed, some clear the
 # floor by chance; this drops them whenever another video matches clearly
@@ -234,6 +244,29 @@ def match_thresholds(
     }
 
 
+def extension_thresholds(
+    records: list[dict],
+    scores: np.ndarray,
+    cutoffs: dict[str, float],
+    floor: float = SCORE_FLOOR,
+    extend_margin: float = EXTEND_MARGIN,
+) -> dict[str, float]:
+    """
+    Score each video's clips can grow into: within extend_margin of its best
+    frame, at least floor, and never above its cutoff. A video with no match
+    (an infinite cutoff) gets none.
+    """
+    best: dict[str, float] = {}
+    for record, score in zip(records, scores):
+        video_id = record["video_id"]
+        best[video_id] = max(best.get(video_id, float("-inf")), float(score))
+    return {
+        video_id: min(cutoff, max(floor, best[video_id] - extend_margin))
+        for video_id, cutoff in cutoffs.items()
+        if np.isfinite(cutoff)
+    }
+
+
 def standing_out(
     records: list[dict],
     clip_scores: np.ndarray,
@@ -322,8 +355,12 @@ def find_clips(
     records: list[dict],
     scores: np.ndarray,
     threshold: float | dict[str, float],
+    extend_threshold: float | dict[str, float] | None = None,
 ) -> list[dict]:
-    """Group frames scoring at least threshold (one value, or one per video) into clips."""
+    """
+    Group frames scoring at least threshold (one value, or one per video) into
+    clips, each grown into its neighbouring frames above extend_threshold.
+    """
     return group_matching_frames(
         records=records,
         scores=scores,
@@ -331,6 +368,7 @@ def find_clips(
         sample_interval_sec=2.0,
         merge_gap_sec=2.0,
         min_frames=2,
+        extend_threshold=extend_threshold,
     )
 
 
@@ -345,6 +383,7 @@ def search_query(
     margin: float = MATCH_MARGIN,
     video_margin: float = VIDEO_MARGIN,
     min_stand_out: float | None = MIN_STAND_OUT,
+    extend_margin: float | None = EXTEND_MARGIN,
 ) -> list[dict]:
     """
     Encode query with CLIP and return the top matching videos.
@@ -353,8 +392,10 @@ def search_query(
     ranked by their best clip score. A frame matches when its score is
     within margin of the best frame of its video and at least floor, and
     only videos whose best frame is within video_margin of the best frame
-    overall are kept; a threshold, if given, replaces all of that with one
-    fixed cutoff. When the query names COCO objects, each frame's score is
+    overall are kept. Each clip then grows into its neighbouring frames
+    within extend_margin of the best frame and at least floor (None turns
+    this off). A threshold, if given, replaces all of that with one fixed
+    cutoff. When the query names COCO objects, each frame's score is
     its CLIP similarity plus yolo_weight (default YOLO_WEIGHT; 0 for CLIP
     only) times its YOLO score.
 
@@ -419,8 +460,13 @@ def search_query(
         cutoff = {video_id: (value if video_id in keep else float("inf"))
                   for video_id, value in cutoff.items()}
 
+    #clips grow into neighbouring frames that score a little lower
+    extend = None
+    if threshold is None and extend_margin is not None:
+        extend = extension_thresholds(records, scores, cutoff, floor, extend_margin)
+
     # Group high-scoring frames into time ranges
-    clips = find_clips(records, scores, cutoff)
+    clips = find_clips(records, scores, cutoff, extend)
 
     videos = group_clips_by_video(clips)[:top_k]
     for video in videos:

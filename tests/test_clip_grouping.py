@@ -111,6 +111,37 @@ def test_threshold_per_video() -> None:
     assert [clip["video_id"] for clip in clips] == ["b"]
 
 
+def test_matches_grow_into_neighbouring_frames_above_the_extension() -> None:
+    records = [frame("a", t) for t in range(0, 20, 2)]
+    scores = [0.1, 0.32, 0.33, 0.4, 0.4, 0.31, 0.1, 0.35, 0.1, 0.1]
+    #frames 3-4 match; 1-2 and 5 join them, the 0.35 frame at 14 s is not next to a match
+    [clip] = group_matching_frames(records, scores, threshold=0.38, extend_threshold=0.3)
+    assert (clip["start_sec"], clip["end_sec"]) == (pytest.approx(1.0), pytest.approx(11.0))
+    assert clip["matched_frames"] == 5
+    #without a match nothing grows, and an extension above the threshold adds nothing
+    assert group_matching_frames(records, scores, threshold=0.5, extend_threshold=0.3) == []
+    assert group_matching_frames(records, scores, threshold=0.38, extend_threshold=0.45)[0][
+        "matched_frames"] == 2
+
+
+def test_extension_stops_at_a_gap_in_time() -> None:
+    #frames 4 s and 30 s are next to each other in the list but not in the video
+    records = [frame("a", t) for t in (0, 2, 4, 30, 32)]
+    [clip] = group_matching_frames(records, [0.4, 0.4, 0.33, 0.33, 0.33],
+                                   threshold=0.38, extend_threshold=0.3)
+    assert clip["matched_frames"] == 3
+    assert clip["end_sec"] == pytest.approx(5.0)
+
+
+def test_extension_lets_a_single_matching_frame_form_a_clip() -> None:
+    records = [frame("a", t) for t in range(0, 20, 2)]
+    scores = [0.1] * 10
+    scores[4], scores[5] = 0.4, 0.33
+    assert group_matching_frames(records, scores, threshold=0.38) == []
+    assert len(group_matching_frames(records, scores, threshold=0.38,
+                                     extend_threshold={"a": 0.3})) == 1
+
+
 def test_clips_carry_the_video_duration() -> None:
     records = [frame("a", 0, duration=30.0), frame("a", 2, duration=30.0)]
     assert group_matching_frames(records, [0.5, 0.5])[0]["duration_sec"] == 30.0

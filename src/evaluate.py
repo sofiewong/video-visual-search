@@ -42,6 +42,7 @@ from src.index_builder import (
 from src.object_detector import DEFAULT_MODEL
 from src.search import (
     COMPLEXITY_LEVELS,
+    EXTEND_MARGIN,
     MATCH_MARGIN,
     SCORE_FLOOR,
     YOLO_WEIGHT,
@@ -555,7 +556,8 @@ def evaluate(eval_dir: Path, videos: list[dict], encoder,
 
             #the same query searched with CLIP alone
             clip_cutoff = max(SCORE_FLOOR, float(clip_scores.max()) - MATCH_MARGIN)
-            clip_predicted = clip_frames(video_records, timestamps, clip_scores, clip_cutoff)
+            clip_predicted = clip_frames(video_records, timestamps, clip_scores, clip_cutoff,
+                                         extend_cutoff(clip_scores, clip_cutoff, SCORE_FLOOR))
             clip_precision, clip_recall, clip_f1 = precision_recall(clip_predicted, relevant)
 
             #which frames were hits, false alarms, and misses
@@ -742,17 +744,23 @@ class MaskCache:
         """Search's cutoff for this query: within margin of its best frame, at least floor."""
         return max(floor, float(self.scores(i, weight).max()) - margin)
 
-    def mask_at(self, i: int, weight: float, cutoff: float) -> np.ndarray:
-        """Predicted frames of query i at this cutoff."""
+    def mask_at(self, i: int, weight: float, cutoff: float,
+                extend: float | None = None) -> np.ndarray:
+        """Predicted frames of query i at this cutoff, clips grown to extend."""
         scores = self.scores(i, weight)
-        key = (i, round(float(weight), 6), int(np.count_nonzero(scores >= cutoff)))
+        extend = cutoff if extend is None else min(extend, cutoff)
+        key = (i, round(float(weight), 6), int(np.count_nonzero(scores >= cutoff)),
+               int(np.count_nonzero(scores >= extend)))
         if key not in self._masks:
             case = self.cases[i]
-            self._masks[key] = clip_frames(case["records"], case["timestamps"], scores, cutoff)
+            self._masks[key] = clip_frames(case["records"], case["timestamps"], scores, cutoff,
+                                           extend)
         return self._masks[key]
 
     def mask(self, i: int, weight: float, floor: float, margin: float) -> np.ndarray:
-        return self.mask_at(i, weight, self.cutoff(i, weight, floor, margin))
+        """Predicted frames of query i as search finds them at this floor and margin."""
+        cutoff = self.cutoff(i, weight, floor, margin)
+        return self.mask_at(i, weight, cutoff, extend_cutoff(self.scores(i, weight), cutoff, floor))
 
     def macro(self, idxs: list[int], weight: float, floor: float, margin: float) -> dict:
         """Macro precision, recall, F1, and mAP of these queries at these settings."""
@@ -1006,10 +1014,15 @@ def confidence_intervals(queries: list[dict], global_controls: list[dict] = (),
     return result
 
 
+def extend_cutoff(scores: np.ndarray, cutoff: float, floor: float) -> float:
+    """Score search grows clips into in one video: within EXTEND_MARGIN of its best frame."""
+    return min(cutoff, max(floor, float(scores.max()) - EXTEND_MARGIN))
+
+
 def clip_frames(records: list[dict], timestamps: np.ndarray, scores: np.ndarray,
-                threshold: float) -> np.ndarray:
+                threshold: float, extend: float | None = None) -> np.ndarray:
     """Mask of the frames inside the clips search returns at this threshold."""
-    clips = find_clips(records, scores, threshold)
+    clips = find_clips(records, scores, threshold, extend)
     return np.array([
         any(clip["start_sec"] <= t <= clip["end_sec"] for clip in clips) for t in timestamps
     ], dtype=bool)

@@ -17,6 +17,7 @@ def group_matching_frames(
     sample_interval_sec: float = 2.0,
     merge_gap_sec: float = 2.0,
     min_frames: int = 2,
+    extend_threshold: float | dict | None = None,
 ) -> list[dict]:
     """
     Group matching frames into time ranges within each video.
@@ -25,6 +26,10 @@ def group_matching_frames(
     scores: CLIP text-image similarity scores in the same order
     threshold: minimum similarity score for a frame to match, either one
         value or a dict of one value per video_id
+    extend_threshold: lower score, one value or one per video_id, that
+        neighbouring frames need to join a match: every run of consecutive
+        frames scoring at least this much that contains a frame at threshold
+        matches as a whole. None, or a value at or above threshold, adds nothing.
     sample_interval_sec: interval between sampled frames, used for videos
         whose records do not store their own interval_sec
     merge_gap_sec: maximum gap between ranges that will be merged
@@ -56,11 +61,31 @@ def group_matching_frames(
 
         #find matched frames
         cutoff = threshold[video_id] if isinstance(threshold, dict) else threshold
-        matching = [
-            (record, score)
-            for record, score in frames
-            if score >= cutoff
-        ]
+        matched = [score >= cutoff for _, score in frames]
+
+        #grow each match into the neighbouring frames above the extension cutoff
+        low = extend_threshold
+        if isinstance(low, dict):
+            low = low.get(video_id)
+        if low is not None and low < cutoff:
+            start = 0
+            while start < len(frames):
+                end = start
+                #a run of consecutive sampled frames, all scoring at least low
+                while end < len(frames) and frames[end][1] >= low and (
+                    end == start
+                    or float(frames[end][0]["timestamp_sec"])
+                    - float(frames[end - 1][0]["timestamp_sec"]) <= 1.5 * interval
+                ):
+                    end += 1
+                if end == start:
+                    start += 1
+                    continue
+                if any(matched[start:end]):
+                    matched[start:end] = [True] * (end - start)
+                start = end
+
+        matching = [item for item, keep in zip(frames, matched) if keep]
 
         if not matching:
             continue
