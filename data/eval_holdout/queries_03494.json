@@ -1,0 +1,206 @@
+[
+  {
+    "query": "man cooking",
+    "ranges": [
+      [
+        "00:02:59.500",
+        "00:03:10.500"
+      ]
+    ]
+  },
+  {
+    "query": "man pointing at the trees",
+    "ranges": [
+      [
+        "00:00:43.500",
+        "00:00:46.500"
+      ],
+      [
+        "00:05:49.500",
+        "00:05:50.500"
+      ]
+    ]
+  },
+  {
+    "query": "man with glasses in a black shirt",
+    "ranges": [
+      [
+        "00:00:05.500",
+        "00:00:26.500"
+      ],
+      [
+        "00:00:35.500",
+        "00:01:40.500"
+      ],
+      [
+        "00:02:35.500",
+        "00:02:40.500"
+      ],
+      [
+        "00:03:15.500",
+        "00:03:38.500"
+      ],
+      [
+        "00:03:43.500",
+        "00:03:52.500"
+      ]
+    ]
+  },
+  {
+    "query": "camouflage tarp tied between trees",
+    "ranges": [
+      [
+        "00:01:41.500",
+        "00:02:40.500"
+      ],
+      [
+        "00:03:15.500",
+        "00:03:58.500"
+      ]
+    ]
+  },
+  {
+    "query": "hammock under a tarp",
+    "ranges": [
+      [
+        "00:01:57.500",
+        "00:02:40.500"
+      ],
+      [
+        "00:03:53.500",
+        "00:03:58.500"
+      ]
+    ]
+  },
+  {
+    "query": "tents in a forest",
+    "ranges": [
+      [
+        "00:02:47.500",
+        "00:02:56.500"
+      ],
+      [
+        "00:03:11.500",
+        "00:03:14.500"
+      ]
+    ]
+  },
+  {
+    "query": "men cooking at a camp kitchen behind a blue windbreak",
+    "ranges": [
+      [
+        "00:02:55.500",
+        "00:03:10.500"
+      ]
+    ]
+  },
+  {
+    "query": "women in purple jacket",
+    "ranges": [
+      [
+        "00:06:01.500",
+        "00:06:50.500"
+      ],
+      [
+        "00:06:53.500",
+        "00:06:56.500"
+      ]
+    ]
+  },
+  {
+    "query": "plate of curry and naan bread",
+    "ranges": [
+      [
+        "00:03:39.500",
+        "00:03:40.500"
+      ]
+    ]
+  },
+  {
+    "query": "blue flag with a flower",
+    "ranges": [
+      [
+        "00:03:53.500",
+        "00:03:58.500"
+      ]
+    ]
+  },
+  {
+    "query": "stone fire pit",
+    "ranges": [
+      [
+        "00:04:35.500",
+        "00:05:32.500"
+      ]
+    ]
+  },
+  {
+    "query": "man holding a split log",
+    "ranges": [
+      [
+        "00:04:39.500",
+        "00:04:46.500"
+      ],
+      [
+        "00:04:53.500",
+        "00:04:58.500"
+      ]
+    ]
+  },
+  {
+    "query": "boy in a red hoodie",
+    "ranges": [
+      [
+        "00:04:47.500",
+        "00:05:08.500"
+      ]
+    ]
+  },
+  {
+    "query": "two women walking down a grassy slope",
+    "ranges": [
+      [
+        "00:06:01.500",
+        "00:06:50.500"
+      ]
+    ]
+  },
+  {
+    "query": "barn with red wooden doors",
+    "ranges": [
+      [
+        "00:07:37.500",
+        "00:07:42.500"
+      ]
+    ]
+  },
+  {
+    "query": "inside a barn with a wooden ceiling and lights",
+    "ranges": [
+      [
+        "00:07:43.500",
+        "00:07:50.500"
+      ]
+    ]
+  },
+  {
+    "query": "a dog swimming in a lake",
+    "ranges": []
+  },
+  {
+    "query": "a birthday cake with candles",
+    "ranges": []
+  },
+  {
+    "query": "people skiing down a snowy slope",
+    "ranges": []
+  },
+  {
+    "query": "a car driving on a highway",
+    "ranges": []
+  },
+  {
+    "query": "cows grazing in a field",
+    "ranges": []
+  }
+]

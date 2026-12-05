@@ -1,0 +1,159 @@
+[
+  {
+    "query": "mother holding a toddler",
+    "ranges": [
+      [
+        "00:00:00.000",
+        "00:00:06.500"
+      ]
+    ]
+  },
+  {
+    "query": "girls having a picnic",
+    "ranges": [
+      [
+        "00:00:09.500",
+        "00:00:10.500"
+      ]
+    ]
+  },
+  {
+    "query": "putting on boots",
+    "ranges": [
+      [
+        "00:00:11.500",
+        "00:00:12.500"
+      ]
+    ]
+  },
+  {
+    "query": "boy in a blue baseball cap",
+    "ranges": [
+      [
+        "00:00:13.500",
+        "00:00:14.500"
+      ]
+    ]
+  },
+  {
+    "query": "pig",
+    "ranges": [
+      [
+        "00:00:17.500",
+        "00:00:18.500"
+      ]
+    ]
+  },
+  {
+    "query": "chickens",
+    "ranges": [
+      [
+        "00:00:19.500",
+        "00:00:20.500"
+      ]
+    ]
+  },
+  {
+    "query": "family posing for a photo",
+    "ranges": [
+      [
+        "00:00:23.500",
+        "00:00:24.500"
+      ]
+    ]
+  },
+  {
+    "query": "calf",
+    "ranges": [
+      [
+        "00:00:25.500",
+        "00:01:32.500"
+      ],
+      [
+        "00:01:35.500",
+        "00:05:12.500"
+      ],
+      [
+        "00:06:01.500",
+        "00:06:36.500"
+      ]
+    ]
+  },
+  {
+    "query": "two girls petting a calf",
+    "ranges": [
+      [
+        "00:00:41.500",
+        "00:00:46.500"
+      ]
+    ]
+  },
+  {
+    "query": "calf sitting on the grass, legs tucked",
+    "ranges": [
+      [
+        "00:00:43.500",
+        "00:00:46.500"
+      ],
+      [
+        "00:01:51.500",
+        "00:05:12.500"
+      ],
+      [
+        "00:06:29.500",
+        "00:06:36.500"
+      ]
+    ]
+  },
+  {
+    "query": "woman petting a calf lying in the leaves",
+    "ranges": [
+      [
+        "00:01:57.500",
+        "00:05:12.500"
+      ]
+    ]
+  },
+  {
+    "query": "petting cow",
+    "ranges": [
+      [
+        "00:00:41.500",
+        "00:00:46.500"
+      ],
+      [
+        "00:01:57.500",
+        "00:05:12.500"
+      ]
+    ]
+  },
+  {
+    "query": "calf lying in the grass",
+    "ranges": [
+      [
+        "00:06:29.500",
+        "00:06:36.500"
+      ]
+    ]
+  },
+  {
+    "query": "a dog running in a field",
+    "ranges": []
+  },
+  {
+    "query": "a horse in a stable",
+    "ranges": []
+  },
+  {
+    "query": "a birthday cake with candles",
+    "ranges": []
+  },
+  {
+    "query": "people swimming in a pool",
+    "ranges": []
+  },
+  {
+    "query": "a tractor driving through a field",
+    "ranges": []
+  }
+]

@@ -1,0 +1,230 @@
+[
+  {
+    "query": "child placing a lantern on the water",
+    "ranges": [
+      [
+        "00:00:00.000",
+        "00:00:06.500"
+      ],
+      [
+        "00:06:25.500",
+        "00:06:32.500"
+      ],
+      [
+        "00:06:35.500",
+        "00:06:44.500"
+      ]
+    ]
+  },
+  {
+    "query": "woman making the bed",
+    "ranges": [
+      [
+        "00:00:13.500",
+        "00:00:16.500"
+      ]
+    ]
+  },
+  {
+    "query": "two men making coffee in the kitchen",
+    "ranges": [
+      [
+        "00:00:17.500",
+        "00:00:22.500"
+      ]
+    ]
+  },
+  {
+    "query": "glass bowl of cut cantaloupe",
+    "ranges": [
+      [
+        "00:00:33.500",
+        "00:00:34.500"
+      ],
+      [
+        "00:00:43.500",
+        "00:00:48.500"
+      ],
+      [
+        "00:01:01.500",
+        "00:01:02.500"
+      ],
+      [
+        "00:01:41.500",
+        "00:01:42.500"
+      ],
+      [
+        "00:01:45.500",
+        "00:01:54.500"
+      ]
+    ]
+  },
+  {
+    "query": "plate with eggs and avocados",
+    "ranges": [
+      [
+        "00:01:03.500",
+        "00:01:16.500"
+      ]
+    ]
+  },
+  {
+    "query": "girl eating mango from a pink plate",
+    "ranges": [
+      [
+        "00:01:45.500",
+        "00:01:54.500"
+      ]
+    ]
+  },
+  {
+    "query": "package of chocolate chip cookie dough",
+    "ranges": [
+      [
+        "00:02:07.500",
+        "00:02:14.500"
+      ]
+    ]
+  },
+  {
+    "query": "cookies",
+    "ranges": [
+      [
+        "00:02:25.500",
+        "00:02:30.500"
+      ],
+      [
+        "00:02:37.500",
+        "00:02:38.500"
+      ],
+      [
+        "00:02:49.500",
+        "00:03:34.500"
+      ],
+      [
+        "00:03:39.500",
+        "00:03:54.500"
+      ],
+      [
+        "00:04:03.500",
+        "00:04:24.500"
+      ]
+    ]
+  },
+  {
+    "query": "cookies on a wire cooling rack",
+    "ranges": [
+      [
+        "00:02:49.500",
+        "00:02:52.500"
+      ],
+      [
+        "00:03:07.500",
+        "00:03:08.500"
+      ],
+      [
+        "00:03:11.500",
+        "00:03:26.500"
+      ]
+    ]
+  },
+  {
+    "query": "cookie with ice cream in a red bowl",
+    "ranges": [
+      [
+        "00:04:19.500",
+        "00:04:24.500"
+      ]
+    ]
+  },
+  {
+    "query": "penne pasta",
+    "ranges": [
+      [
+        "00:04:31.500",
+        "00:04:32.500"
+      ]
+    ]
+  },
+  {
+    "query": "children drawing",
+    "ranges": [
+      [
+        "00:05:41.500",
+        "00:05:52.500"
+      ]
+    ]
+  },
+  {
+    "query": "children drawing on paper lanterns",
+    "ranges": [
+      [
+        "00:05:41.500",
+        "00:05:52.500"
+      ]
+    ]
+  },
+  {
+    "query": "lanterns floating on water",
+    "ranges": [
+      [
+        "00:00:00.000",
+        "00:00:08.500"
+      ],
+      [
+        "00:06:23.500",
+        "00:06:58.500"
+      ]
+    ]
+  },
+  {
+    "query": "kids dancing under purple lights at night",
+    "ranges": [
+      [
+        "00:07:03.500",
+        "00:07:06.500"
+      ],
+      [
+        "00:07:09.500",
+        "00:07:24.500"
+      ],
+      [
+        "00:07:59.500",
+        "00:08:18.500"
+      ]
+    ]
+  },
+  {
+    "query": "birthday cake with candles",
+    "ranges": [
+      [
+        "00:07:25.500",
+        "00:07:30.500"
+      ],
+      [
+        "00:07:33.500",
+        "00:07:44.500"
+      ]
+    ]
+  },
+  {
+    "query": "a dog playing in the park",
+    "ranges": []
+  },
+  {
+    "query": "a man riding a bicycle",
+    "ranges": []
+  },
+  {
+    "query": "skiing down a snowy mountain",
+    "ranges": []
+  },
+  {
+    "query": "a horse in a barn",
+    "ranges": []
+  },
+  {
+    "query": "people swimming in a pool",
+    "ranges": []
+  }
+]

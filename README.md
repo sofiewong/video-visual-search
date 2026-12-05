@@ -321,7 +321,7 @@ A range runs from the first to the last thumbnail that shows the query, padded b
 **Held-out videos.** Every sample passed to `--skip` is used for tuning, so a video meant to test the final settings goes in its own directory and is never evaluated together with the tuning videos:
 
 ```bash
-python -m src.evaluate --skip 3328 3312 --eval-dir data/eval_holdout
+python -m src.evaluate --skip 3328 3312 3483 3494 3923 3383 --eval-dir data/eval_holdout
 ```
 
 Read only its current-settings scores; its joint-tuning suggestions are tuned on the held-out videos themselves. Only the queries, controls, and object label files of `data/eval/` and `data/eval_holdout/` are committed; their videos, index, sheets, and results are not.
@@ -502,24 +502,36 @@ data/eval/results/
 
 ### Held-out videos
 
-Two videos from FineVideo shard 100 were annotated after every setting was chosen and have never been used for tuning: sample 3328 (pond management: fish, a measuring board, a gate, a truck; 7:13, 217 frames) and sample 3312 (making rosemary tea; 4:14, 127 frames). They have 22 queries and 8 controls, and are searched together, each query scored on its own video, with the current settings:
+Six videos from FineVideo shard 100 were annotated after every setting was chosen and have never been used for tuning. The first two are instructional; the other four are vlogs and home videos, chosen for animals and food:
 
-| | Pond (3328) | Rosemary tea (3312) | Both | Tuning videos |
-|---|---|---|---|---|
-| Macro F1 | 0.225 | 0.584 | **0.388** (0.261–0.519) | 0.683 |
-| mAP | 0.495 | 0.761 | **0.616** (0.497–0.728) | 0.818 |
-| Precision / recall | | | 0.440 / 0.592 | 0.772 / 0.685 |
-| IoU | | | 0.298 | 0.597 |
-| Controls returning nothing | 3/4 | 1/4 | 4/8 | 16/20 |
+| Sample | Video | Length, frames | Queries, controls |
+|---|---|---|---|
+| 3328 | Pond management: fish, a measuring board, a gate, a truck | 7:13, 217 | 12, 4 |
+| 3312 | Making rosemary tea | 4:14, 127 | 10, 4 |
+| 3483 | A new calf on a family farm: cows, a pig, chickens, children | 6:46, 203 | 13, 5 |
+| 3494 | Hammocking, whittling, and cooking in the woods | 7:52, 236 | 16, 5 |
+| 3923 | Family vlog: meals, a birthday, a water lantern festival | 8:18, 250 | 16, 5 |
+| 3383 | A mountain hike | 9:45, 293 | 17, 5 |
 
-(95% intervals by query; by video they are far wider, F1 0.170–0.679, with only two videos.) This is the fairest estimate of how search does on new videos, and it is well below the tuning set. Ranking still works (mAP 0.616 against 0.168 for random frames); the cutoff deciding how many frames to return is what carries over worst:
+The 84 queries and 28 controls are searched together, each query scored on its own video, with the current settings:
 
+| | Pond | Tea | Farm | Woods | Family | Hike | All six | Tuning videos |
+|---|---|---|---|---|---|---|---|---|
+| Macro F1 | 0.225 | 0.584 | 0.168 | 0.496 | 0.504 | 0.645 | **0.449** (0.375–0.522) | 0.683 |
+| mAP | 0.495 | 0.761 | 0.786 | 0.690 | 0.770 | 0.759 | **0.714** (0.657–0.769) | 0.818 |
+| Precision / recall | | | | | | | 0.534 / 0.532 | 0.772 / 0.685 |
+| IoU | | | | | | | 0.358 | 0.597 |
+| Controls returning nothing | 3/4 | 1/4 | 3/5 | 3/5 | 2/5 | 2/5 | 14/28 | 16/20 |
+
+(95% intervals by query; by video they are wider, F1 0.287–0.590 and mAP 0.615–0.795.) This is the fairest estimate of how search does on new videos, and it is well below the tuning set. Ranking still works (mAP 0.714 against 0.101 for random frames); the cutoff deciding how many frames to return is what carries over worst:
+
+- **Moments shorter than a clip cannot be returned.** A clip needs at least 2 matching frames in a video of 6 or more frames, so a moment shown in only one sampled frame (a 2-second shot) is never returned, however well it ranks. Eight queries are like this, mostly from the quick montages of the farm video ("pig", "chickens", "putting on boots", "family posing for a photo", ...), and "plate of curry and naan bread" and "penne pasta": all eight rank the right frame first (AP 1.00) and score F1 0. Without them, F1 is 0.496 (farm 0.168 → 0.313). Fast-cut vlogs are where this matters.
 - **Short, plain object names on the pond video.** "Measuring board", "Gate", "Truck", "Bucket", "Fish trap", and "saucer" score F1 0–0.21, though several rank well ("Gate" AP 0.58, "Lake" 0.83). "Lake" and "saucepan" return only correct frames (precision 1.00) but few of them (recall 0.19 and 0.08): the scene is on screen for most of the video, and only frames near the best one are kept. Full descriptions do far better ("chopping herbs" F1 1.00, "water" 0.88, "pouring tea into a cup" 0.67).
-- **The stand-out check rejected two real queries.** "Gate" and "Truck" returned nothing; without the check they would score F1 0.15 and 0.53. Here the check costs 0.031 F1 (against 0.006 on the tuning videos).
-- **Near-miss controls pass, as on the husky video.** In the tea video, "a bowl of cereal with milk" matches 59 frames of chopped rosemary floating in the pot, "tomato soup" 40 frames of the brewing tea, and "frying eggs in a pan" 13 frames of the pot; on the pond video, "person digging a hole" matches 27 frames of the man crouching on bare ground. Only "a car driving on a road" and the far controls on the pond video return nothing.
-- **YOLO** again changes little: F1 −0.021 (−0.046 to −0.001) and AP +0.032 (+0.003 to +0.071).
+- **Near-miss controls pass, as on the husky video.** In the tea video, "a bowl of cereal with milk" matches 59 frames of chopped rosemary floating in the pot and "tomato soup" 40 frames of the brewing tea; "person digging a hole" matches 27 frames of the pond manager crouching on bare ground, "a dog running in a field" 24 frames of the calf, "cows grazing in a field" 18 frames of the woods, and "people swimming in a pool" 13 frames of the lantern festival on the water. Only half of the controls return nothing.
+- **The stand-out check** costs 0.008 F1 (it rejected "Gate" and "Truck" on the pond video, which would score 0.15 and 0.53 without it).
+- **YOLO** again changes little: F1 −0.007 (−0.036 to +0.012) and AP +0.014 (+0.001 to +0.028).
 
-Tuned on these two videos, the best settings would be weight 0.01, floor 0.22, and margin 0.045 (F1 0.512), with only 1 of 8 controls returning nothing, and tuning on one of the two videos lowers the other's F1 (tea: 0.584 → 0.496). Search keeps its settings; the held-out scores are reported as they are.
+Tuned on these six videos, the best settings would be weight 0.00, floor 0.22, and margin 0.045 (F1 0.501), with only 5 of 28 controls returning nothing: the same trade as on the first two held-out videos alone (F1 0.512, 1 of 8 controls). Tuned on the other five videos, each video's F1 barely changes (within ±0.05) except the pond video's (0.28 → 0.42). Search keeps its settings; the held-out scores are reported as they are.
 
 Results are saved to `data/eval_holdout/results/`, in the same layout as `data/eval/results/`.
 
@@ -562,7 +574,7 @@ Results are saved to `data/qvh/results/results.json`, with every query's scores.
 
 ```bash
 python -m src.evaluate_objects --skip 0 1063 609 1735                            # tuning videos
-python -m src.evaluate_objects --eval-dir data/eval_holdout --skip 3328 3312     # held-out videos
+python -m src.evaluate_objects --eval-dir data/eval_holdout --skip 3328 3312 3483 3494 3923 3383   # held-out
 ```
 
 The first run for a video writes its template and stops. The template lists the COCO classes YOLO detected in the video (in at least 2 frames at confidence 0.25, most frames first), then three suggested controls, classes YOLO never detected there:
@@ -578,21 +590,22 @@ Using the contact sheets, fill in every range where each object is visible, as f
 
 Each object is then searched on its own video at confidence cutoffs from 0.25 to 0.70, and scored frame by frame: precision, recall, and F1 per object, macro averages per cutoff with a 95% interval (resampling videos, then objects), objects that return nothing, and controls that return nothing. This shows whether the current cutoff (`OBJECT_SEARCH_MIN_CONFIDENCE`, `0.5`) is a good choice: choose it on the tuning videos, and check it on the held-out ones. Results are saved to `results/objects_results.json` in the evaluation directory.
 
-**Results.** The four tuning videos have 29 labelled objects and 35 controls (including false detections such as a horse for the husky and a clock in the food video); the two held-out videos have 6 objects and 18 controls:
+**Results.** The four tuning videos have 29 labelled objects and 35 controls (including false detections such as a horse for the husky and a clock in the food video); the six held-out videos have 31 objects and 53 controls:
 
 | | Cutoff | Precision | Recall | F1 (95% interval) | Objects returning nothing | Controls returning nothing |
 |---|---|---|---|---|---|---|
 | Tuning | 0.25 | 0.582 | 0.650 | 0.588 (0.420–0.773) | 5 | 20/35 |
 | Tuning | 0.30 (best F1) | 0.601 | 0.646 | 0.600 (0.426–0.783) | 6 | 21/35 |
 | **Tuning** | **0.50** (current) | 0.635 | 0.532 | 0.549 (0.364–0.715) | 8 | **30/35** |
-| Held-out | 0.25 (best F1) | 0.967 | 0.886 | 0.907 (0.782–0.998) | 0 | 7/18 |
-| **Held-out** | **0.50** (current) | 0.982 | 0.747 | 0.815 (0.634–0.972) | 0 | **13/18** |
+| Held-out | 0.25 (best F1) | 0.742 | 0.697 | 0.675 (0.553–0.860) | 1 | 28/53 |
+| Held-out | 0.30 | 0.749 | 0.673 | 0.666 (0.550–0.852) | 1 | 31/53 |
+| **Held-out** | **0.50** (current) | 0.693 | 0.523 | 0.559 (0.415–0.787) | 5 | **42/53** |
 
-Lowering the cutoff to 0.30 gains 0.05 F1, well inside the interval, and lets 9 more controls through, so Objects mode keeps 0.5: it shows detections directly, and a wrong object costs more than a missed frame. The held-out result confirms it. Misses come from objects YOLO rarely detects (the husky seen from behind: dog recall 0.15; the bench, skateboard, wine glass, and bottle are never found at 0.5), and the remaining false detections at 0.5 are look-alikes: a horse for the husky, a clock and donuts in the food video, and, on the held-out videos, a frisbee in the pond.
+Lowering the cutoff to 0.30 gains 0.05 F1 on the tuning videos, well inside the interval, and lets 9 more controls through, so Objects mode keeps 0.5: it shows detections directly, and a wrong object costs more than a missed frame. The held-out videos agree: 0.25 gains 0.12 F1 but lets 14 more controls through. Misses come from objects YOLO rarely detects (the husky seen from behind: dog recall 0.15; the bench, skateboard, wine glass, and bottle are never found at 0.5) and from small tableware in busy kitchens (spoon, bottle, vase, the refrigerator in the family vlog: recall 0–0.33), while people, cows, cups, and tables are found well (F1 0.8–1.0). The remaining false detections at 0.5 are look-alikes: a horse for the husky, a clock and donuts in the food video, and, on the held-out videos, a frisbee in the pond and on the farm, a dog for the calf, and boats.
 
 ### TAO (Objects mode on a public dataset)
 
-`src/evaluate_tao.py` evaluates Objects mode on [TAO](https://taodataset.org) (Tracking Any Object), a public dataset that labels objects in video once per second, so Objects mode is also measured on far more videos than the six hand-labelled ones.
+`src/evaluate_tao.py` evaluates Objects mode on [TAO](https://taodataset.org) (Tracking Any Object), a public dataset that labels objects in video once per second, so Objects mode is also measured on far more videos than the ten hand-labelled ones.
 
 ```bash
 python -m src.evaluate_tao                 # 120 videos, about 180 MB
@@ -619,27 +632,27 @@ YOLO11 knows only the 80 COCO classes, so it cannot help queries such as "bucket
 
 **Search (F1 / mAP):**
 
-| | Held-out | Tuning videos | QVHighlights |
+| | Held-out (6 videos) | Tuning videos | QVHighlights |
 |---|---|---|---|
-| CLIP only | 0.402 / 0.583 | 0.660 / 0.797 | 0.572 / 0.702 |
-| YOLO11, COCO (current) | 0.388 / **0.616** | 0.683 / **0.818** | 0.566 / 0.707 |
-| YOLO-World, LVIS | **0.416** / 0.606 | **0.685** / 0.804 | **0.572** / **0.708** |
-| Queries with a detector class (COCO → LVIS) | 6 → 15 of 22 | 31 → 37 of 57 | 98 → 102 of 122 |
+| CLIP only | 0.454 / 0.701 | 0.660 / 0.797 | 0.572 / 0.702 |
+| YOLO11, COCO (current) | 0.449 / **0.714** | 0.683 / **0.818** | 0.566 / 0.707 |
+| YOLO-World, LVIS | **0.463** / 0.710 | **0.685** / 0.804 | **0.572** / **0.708** |
+| Queries with a detector class (COCO → LVIS) | 33 → 55 of 84 | 31 → 37 of 57 | 98 → 102 of 122 |
 
-The held-out F1 gain (+0.028, 95% interval +0.005 to +0.059) is small, the other two sets do not change, and mAP falls slightly on both FineVideo sets. Controls are unchanged (4/8 and 16/20). Several held-out failures have no LVIS class ("Gate", "Lake", "rosemary herb"), others match the wrong one ("Fish trap" → fish, "Tackle box" → box), and controls gain classes too ("tomato soup" → tomato, soup).
+No set changes measurably: the held-out F1 gain is +0.015 (95% interval −0.004 to +0.044), the other two sets do not change, and mAP falls slightly on both FineVideo sets. Controls barely change (14 → 15 of 28 held-out, 16/20 on the tuning videos). On the first two held-out videos alone the gain was +0.028 (+0.005 to +0.059); it did not hold up on the four vlogs. Several held-out failures have no LVIS class ("Gate", "Lake", "rosemary herb"), others match the wrong one ("Fish trap" → fish, "Tackle box" → box), and controls gain classes too ("tomato soup" → tomato, soup).
 
-**Objects mode.** Objects mode shows detections directly as results, so it needs each detection to be right. YOLO-World's detections were scored with the Objects mode evaluation (see [Objects mode](#objects-mode)), renamed to the COCO names of the object labels. Most names match directly; tie, tv, fire hydrant, and skis map to *necktie*, *television set*, *fireplug*, and *ski*. Three are approximate: sports ball → *ball*, wine glass → *wineglass*, potted plant → *flowerpot*. Hot dog has no LVIS class, so its one control passes automatically. YOLO-World's confidences are much lower, so at 0.5 it returns almost nothing (F1 0.034 on the tuning videos, 0.120 held-out; person, dog, car, and truck are never returned). Its own cutoffs are compared at a similar number of controls passed:
+**Objects mode.** Objects mode shows detections directly as results, so it needs each detection to be right. YOLO-World's detections were scored with the Objects mode evaluation (see [Objects mode](#objects-mode)), renamed to the COCO names of the object labels. Most names match directly; tie, tv, fire hydrant, and skis map to *necktie*, *television set*, *fireplug*, and *ski*. Three are approximate: sports ball → *ball*, wine glass → *wineglass*, potted plant → *flowerpot*. Hot dog has no LVIS class, so its one control passes automatically. YOLO-World's confidences are much lower, so at 0.5 it returns almost nothing (F1 0.034 on the tuning videos, 0.077 held-out; person is never returned). Its own cutoffs are compared at a similar number of controls passed:
 
 | Objects mode | Cutoff | F1 (95% interval) | Controls returning nothing |
 |---|---|---|---|
 | Tuning, YOLO11 (current) | 0.50 | **0.549** (0.364–0.715) | 30/35 |
 | Tuning, YOLO-World | 0.20 | 0.323 (0.143–0.470) | 30/35 |
 | Tuning, YOLO-World, best F1 | 0.05 | 0.467 (0.311–0.616) | 25/35 |
-| Held-out, YOLO11 (current) | 0.50 | **0.815** (0.634–0.972) | 13/18 |
-| Held-out, YOLO-World | 0.10 | 0.643 (0.250–0.925) | 14/18 |
-| Held-out, YOLO-World, best F1 | 0.05 | 0.653 (0.249–0.923) | 12/18 |
+| Held-out (6 videos), YOLO11 (current) | 0.50 | 0.559 (0.415–0.787) | 42/53 |
+| Held-out (6 videos), YOLO-World | 0.10 | **0.604** (0.478–0.742) | 43/53 |
+| Held-out (6 videos), YOLO-World, best F1 | 0.05 | 0.604 (0.482–0.748) | 40/53 |
 
-At every cutoff, YOLO-World's F1 is below YOLO11's at 0.5, and lowering the cutoff only trades misses for false detections.
+The two sets disagree. On the tuning videos, YOLO-World is far behind at every cutoff, and lowering its cutoff only trades misses for false detections. On the held-out videos it is ahead by 0.045 F1 at the same number of controls passed, but the paired 95% interval is wide (−0.15 to +0.17 by video, −0.08 to +0.16 by object), and the result reverses between the held-out videos: on the first two, YOLO11 leads (0.815 against 0.643), and on the four vlogs YOLO-World does (0.594 against 0.497, both 29/35 controls). Its gains are household objects in the family vlog that YOLO11 finds only weakly (refrigerator recall 0.11 → 0.72, bed 0 → 0.80, vase 0 → 0.67, the boats 0 → 0.50) and the dining table, bottle, and bench in the woods; it loses the truck (0.71 → 0), the chairs, and the knife. Its false detections differ but are as many: a baseball bat (37 frames) and surfboard (17) in the pond, and a horse (10) and giraffe (6) on the farm, where YOLO11 sees a frisbee and a dog.
 
 On TAO's 120 videos (see [TAO](#tao-objects-mode-on-a-public-dataset)), YOLO-World was run on the same 2,208 frames and scored the same way. TAO labels LVIS classes, so this also measures the classes only YOLO-World knows, without hand labels:
 
@@ -654,11 +667,43 @@ On TAO's 120 videos (see [TAO](#tao-objects-mode-on-a-public-dataset)), YOLO-Wor
 
 On the COCO classes, YOLO11 is ahead at every cutoff with the same number of controls passed (F1 0.763 against 0.630 at 0.20), and YOLO-World at 0.5 finds almost nothing (F1 0.048; person recall 0.96 at 0.05 but 0 at 0.5). The gap is smaller than on FineVideo because TAO's controls are easy. On the 63 (video, class) pairs of LVIS-only classes (grocery bag, broom, blanket, camera, pillow, towel, ...), YOLO-World finds about a quarter of the labelled frames at its lowest cutoff, while returning 44 of 520 absent classes; only curtains are found reliably (recall 0.89 at 0.5). Its extra classes do not make up for it.
 
-The hand-labelled videos agree. On the tuning videos, LVIS-only objects the queries name (excavator, helmet, hamburger, steak, chicken, beanie, soda, …) are detected in none of their 44 labelled frames at 0.5 (2 at 0.25). On the held-out videos, the bucket is the one new object detected well (35 of 51 frames at ≥ 0.25, all correct); the fish, saucepan, and pickup truck are never detected, the saucepan comes out as *bowl* or *sink*, and the man's baseball cap as *turban* (up to 0.69, in 93 frames), which Objects mode would list and return. Across a vocabulary this large, each class is detected much less accurately than by a detector trained on 80, so Objects mode keeps YOLO11.
+The hand-labelled videos mostly agree. On the tuning videos, LVIS-only objects the queries name (excavator, helmet, hamburger, steak, chicken, beanie, soda, …) are detected in none of their 44 labelled frames at 0.5 (2 at 0.25). On the first two held-out videos, the bucket is the one new object detected well (35 of 51 frames at ≥ 0.25, all correct); the fish, saucepan, and pickup truck are never detected, the saucepan comes out as *bowl* or *sink*, and the man's baseball cap as *turban* (up to 0.69, in 93 frames), which Objects mode would list and return. Across a vocabulary this large, each class is detected much less accurately than by a detector trained on 80, so Objects mode keeps YOLO11.
 
 **Cost.** Detection takes 17.3 ms per frame against 11.0 ms for YOLO11 (RTX 3050 Laptop GPU, 9,750 frames), about 51 instead of 45 ms per frame for the whole index. Search time does not change. Storage grows: on QVHighlights' 8,956 frames, the `detections` table with its indexes takes 30.3 MB at confidence ≥ 0.10 (17.4 detections per frame), against 9.9 MB for YOLO11 (5.8 per frame), and 57.3 MB if stored from 0.05. The whole QVHighlights `metadata.db` is 19.2 MB now.
 
-**Verdict.** YOLO11 is the better detector for this project. In Objects mode it is ahead on the tuning videos, the held-out videos, and TAO, at every cutoff with the same number of controls passed. In sentence search YOLO-World's only gain is +0.028 F1 on the two held-out videos, with no change on the tuning videos or QVHighlights, and it costs 60% more detection time and three times the detection storage.
+**Verdict.** YOLO11 stays the detector for this project. In Objects mode it is clearly ahead on the tuning videos and on TAO's 120 videos at the same number of controls passed; on the six held-out videos YOLO-World is ahead by 0.045 F1, within the interval and driven by a few household objects in one video. In sentence search neither detector makes a measurable difference on any set (YOLO-World +0.015 F1 held-out, +0.002 on the tuning videos, +0.006 on QVHighlights), and YOLO-World costs 60% more detection time and three times the detection storage.
+
+### More classes without open vocabulary (Open Images)
+
+A second way to get more classes is a fixed-vocabulary detector trained on a larger dataset. Ultralytics publishes YOLOv8s trained on Open Images V7 (`yolov8s-oiv7.pt`, 600 classes), with many everyday objects COCO lacks (goat, pig, chicken, tent, cowboy hat, boot, lantern, cookie, pasta; but no bucket). It was run on the same frames and compared exactly as YOLO-World was. For sentence search, query words were matched to its class names, and the matching, minimum confidence, and weight were tuned on the tuning videos and QVHighlights. The best setting matched each 1–2 word phrase to its nearest class name by CLIP text similarity (≥ 0.85), with confidence ≥ 0.05 and weight 0.07. For Objects mode and TAO, its classes were renamed to COCO names, with subtypes included (Man, Woman, Boy, Girl → person; Cattle, Bull → cow; Flying disc → frisbee; Mug, Coffee cup → cup; …).
+
+**Search (F1; difference from the current YOLO11 with its 95% interval):**
+
+| | Held-out (6 videos) | Tuning videos | QVHighlights |
+|---|---|---|---|
+| YOLO11, COCO (current) | 0.449 | 0.683 | 0.566 |
+| YOLOv8s, Open Images | 0.456 | 0.705 | 0.578 |
+| Difference | +0.007 (−0.017 to +0.038) | +0.022 (−0.007 to +0.056) | +0.013 (−0.005 to +0.031) |
+| Queries with a detector class | 33 → 82 of 84 | 31 → 54 of 57 | 98 → 122 of 122 |
+
+It is slightly ahead on all three sets, the only detector tried that is, but no difference is measurable, and mAP and controls barely move (held-out mAP 0.714 → 0.708, controls 14/28 both). Nearly every query gets a class, many of them by loose similarity: "snow-covered mountains" → snowman, heater, castle, "a dog running on grass" → dog, football, "chopping herbs" → weapon, juice. The good matches ("pig", "chickens", "mountain goat", "tents in a forest", "man in a cowboy hat", "penne pasta") add only a small bonus to frames CLIP already ranks well.
+
+**Objects mode:**
+
+| Objects mode | Cutoff | F1 (95% interval) | Controls returning nothing |
+|---|---|---|---|
+| Tuning, YOLO11 (current) | 0.50 | **0.549** (0.364–0.715) | 30/35 |
+| Tuning, Open Images, best F1 | 0.05 | 0.252 (0.104–0.461) | 30/35 |
+| Held-out (6 videos), YOLO11 (current) | 0.50 | **0.559** (0.415–0.787) | 42/53 |
+| Held-out (6 videos), Open Images, best F1 | 0.05 | 0.427 (0.265–0.604) | 46/53 |
+| TAO, COCO classes, YOLO11 (current) | 0.50 | **0.702** (0.615–0.786) | 129/129 |
+| TAO, COCO classes, Open Images, best F1 | 0.05 | 0.628 (0.535–0.721) | 128/129 |
+
+It is the weakest of the three detectors in Objects mode. It finds people and cars as well as YOLO11, and the bed, the dining table in the woods, and a few bottles better, but never finds the bowls, cakes, forks, knives, trucks, clock, or backpack, and rarely the chairs. Open Images labels are a hierarchy and are not exhaustive, so the model often answers with a parent class: in the frames it missed, the bowls are "food" (44 of 50 frames of the tea bowl), the cake "baked goods", the truck "land vehicle", "wheel", and "tire", and the refrigerator and chairs behind people "man", "human face", and "clothing". On TAO, the classes it adds that TAO labels (hat, curtain, pillow, towel, plate, lamp, …; 24 labelled pairs) score F1 0.12 at best.
+
+**Cost.** Detection takes 13.4 ms per frame against 10.4 ms for YOLO11 (12,940 frames), and it stores about as many detections (6.6 per frame at confidence ≥ 0.10 on QVHighlights).
+
+So neither larger vocabulary pays off here: a detector trained on 600 or 1,203 classes finds the classes COCO already has less reliably, and its extra classes add little to sentence search, where CLIP already recognises them. Getting a few specific new objects (a bucket, a tent) would more likely need fine-tuning YOLO11 on labelled examples of them.
 
 ## Tests
 
