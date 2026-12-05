@@ -182,6 +182,20 @@ Top 1 videos for "a person riding a bicycle":
    - clip=00:01:03–00:01:07  score=0.2412  duration=4.00s  matching frames=2
 ```
 
+The settings that decide what is returned, each explained in the sections below. They were tuned on the four tuning videos and QVHighlights, and checked on six held-out videos and on controls (prompts a video does not show), so no setting wins by returning more of everything:
+
+| Setting | Value | What it does | Why |
+|---|---|---|---|
+| `MATCH_MARGIN` | 0.040 | A frame matches within this of its video's best frame | CLIP scores sit on a different scale for every query, so a fixed threshold does not fit; a wider margin returns more frames from the wrong videos |
+| `SCORE_FLOOR` | 0.25 | No frame below this matches | Every query has a best frame in every video; across a library, 0.25 lets four fewer controls through than 0.24, at no cost in F1 |
+| `VIDEO_MARGIN` | 0.02 | A video must be within this of the best video | Some videos clear the floor by chance; without it, precision across a library falls to 0.43 |
+| `MIN_STAND_OUT` | 2.5 | A video's best frame must stand out from fixed reference frames | Rejects near misses the floor cannot; 3.0 wrongly rejected 10.7% of real queries |
+| `EXTEND_MARGIN` | 0.06 | Clips grow into neighbouring frames within this of the best frame | Returns a scene whole; more recall than a wider margin at less cost in precision |
+| `YOLO_WEIGHT` | 0.03 | Bonus for frames with the named COCO objects | CLIP does most of the work; larger weights lower F1 |
+| `min_frames` | 2 | Matching frames a clip needs | Drops stray single frames; 3 lost short real moments |
+| `merge_gap_sec` | 2 s | Frames this close (one missed frame) join one clip | One weak frame does not split a scene |
+| `OBJECT_SEARCH_MIN_CONFIDENCE` | 0.5 | Objects mode's detection cutoff | Detections are shown directly, so a wrong object costs more than a missed frame |
+
 ### Prompt templates
 
 The query is placed in one of the five caption templates and encoded into CLIP embeddings (`PROMPT_TEMPLATES` in `src/search.py`):
@@ -254,14 +268,15 @@ The YOLO score is a bonus, not a filter, because YOLO misses small or hidden obj
 Matching frames are turned into clips separately for each video (`group_matching_frames` in `src/clip_grouping.py`):
 
 1. **Keep the matching frames.** Frames scoring at least the video's match cutoff are kept, in time order.
-2. **Join nearby frames.** A frame joins the current clip when it is at most one sampling interval plus `merge_gap_sec` (2 s) after the previous matching frame. With the default 2 s sampling that is 4 s, so a single missed frame in the middle of a scene does not split it into two clips. A longer gap starts a new clip.
-3. **Drop clips that are too small.** A clip needs at least 2 matching frames (`min_frames`), so one stray frame in a long video is not returned. Short videos need fewer: one matching frame per three sampled frames, at least 1. A video with fewer than 6 sampled frames can therefore match on a single frame.
-4. **Set the start and end.** Each clip runs from half a sampling interval before its first frame to half an interval after its last, clamped to the video's length. A frame stands for the time around it, so 4 matching frames sampled 2 s apart (11 s to 17 s) make the clip 10–18 s.
-5. **Score the clip.** A clip's score is the average score of its frames, and its peak is its best frame.
+2. **Grow them.** Every run of back-to-back frames scoring at least the video's extension cutoff (see [Growing clips](#match-cutoff)) that contains a matching frame is kept whole. A run stops at a frame below the extension or at a gap in time of more than 1.5 sampling intervals.
+3. **Join nearby frames.** A frame joins the current clip when it is at most one sampling interval plus `merge_gap_sec` (2 s) after the previous matching frame. With the default 2 s sampling that is 4 s, so a single missed frame in the middle of a scene does not split it into two clips. A longer gap starts a new clip.
+4. **Drop clips that are too small.** A clip needs at least 2 matching frames (`min_frames`), so one stray frame in a long video is not returned. Short videos need fewer: one matching frame per three sampled frames, at least 1. A video with fewer than 6 sampled frames can therefore match on a single frame. Requiring 3 frames lowered precision across a library to about 0.52, because short real moments disappear; the cost of 2 is that a moment shown in only one sampled frame cannot be found (see [Held-out videos](#held-out-videos)).
+5. **Set the start and end.** Each clip runs from half a sampling interval before its first frame to half an interval after its last, clamped to the video's length. A frame stands for the time around it, so 4 matching frames sampled 2 s apart (11 s to 17 s) make the clip 10–18 s.
+6. **Score the clip.** A clip's score is the average score of its frames, and its peak is its best frame.
 
-The sampling interval is read from each video's frame records. It is 2 s by default, but shorter for videos too short to give 5 frames at 2 s (see `--interval` under [Extract frames](#extract-frames)), so steps 2 and 4 stay accurate for short videos.
+The sampling interval is read from each video's frame records. It is 2 s by default, but shorter for videos too short to give 5 frames at 2 s (see `--interval` under [Extract frames](#extract-frames)), so steps 2, 3, and 5 stay accurate for short videos.
 
-Example: a 30 s video sampled every 2 s whose frames at 4, 6, 10, and 24 s match. Frames 4, 6, and 10 s join one clip (gaps of 2 s and 4 s), giving 3–11 s. The frame at 24 s is alone, and the video has 15 frames, so it needs 2 matching frames and is dropped.
+Example: a 30 s video sampled every 2 s whose frames at 4, 6, 10, and 24 s match, with no other frame above the extension. Frames 4, 6, and 10 s join one clip (gaps of 2 s and 4 s), giving 3–11 s. The frame at 24 s is alone, and the video has 15 frames, so it needs 2 matching frames and is dropped. If the frame at 26 s scored above the extension, it would grow the 24 s frame into a 2-frame clip, 23–27 s.
 
 Search reads the index without changing it. If a video was deleted from disk, run `index` to drop it from search results.
 
