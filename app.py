@@ -90,12 +90,37 @@ GRID_COLUMNS = 3
 
 # --- models ---------------------------------------------------------------------------
 
-@st.cache_resource(show_spinner="Loading CLIP...")
+@st.cache_resource(show_spinner=False)
+def clip_loading():
+    """
+    Start loading CLIP in a background thread, once per app process, so the page
+    opens at once and the first search does not wait ~10 s for the model.
+    Returns a Future that holds the encoder when loading finishes.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    def load():
+        from src.clip_encoder import CLIPEncoder
+
+        return CLIPEncoder()
+
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="clip-loader")
+    future = executor.submit(load)
+    executor.shutdown(wait=False)  # the thread exits once the model is loaded
+    return future
+
+
 def get_encoder():
     """CLIP model, loaded once and shared by indexing and search."""
-    from src.clip_encoder import CLIPEncoder
-
-    return CLIPEncoder()
+    future = clip_loading()
+    try:
+        if future.done():
+            return future.result()
+        with st.spinner("Loading CLIP..."):
+            return future.result()
+    except Exception:
+        clip_loading.clear()  # let the next call try again instead of keeping the failure
+        raise
 
 
 @st.cache_resource(show_spinner="Loading YOLO...")
@@ -483,6 +508,9 @@ def fit_rows(fixed_height: int, rows: int) -> None:
 # --- page -----------------------------------------------------------------------------
 
 st.set_page_config(page_title="Video Visual Search", layout="wide")
+
+# start loading CLIP now, in the background, so it is ready by the first search
+clip_loading()
 
 # Primary buttons use primaryColor as their background, and Streamlit has no
 # setting for their text colour, so make it bold dark grey to show on the light colour
