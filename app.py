@@ -281,6 +281,7 @@ PLAYER_HTML = """
     <button id="play" title="Play / pause">&#9654;</button>
     <div class="bar" id="bar"><div class="head" id="head"></div></div>
     <span class="time" id="time">0:00 / 0:00</span>
+    <button id="mute" title="Mute / unmute">&#128266;</button>
     <button id="full" title="Full screen">&#x26F6;</button>
   </div>
 </div>
@@ -331,6 +332,12 @@ PLAYER_HTML = """
   video.addEventListener("timeupdate", () => {
     head.style.left = `${100 * video.currentTime / video.duration}%`;
     time.textContent = `${fmt(video.currentTime)} / ${fmt(video.duration)}`;
+  });
+  // mute toggle; the icon follows the video's own muted state
+  const mute = document.getElementById("mute");
+  mute.addEventListener("click", () => (video.muted = !video.muted));
+  video.addEventListener("volumechange", () => {
+    mute.innerHTML = video.muted ? "&#128263;" : "&#128266;";
   });
   // full screen, when the browser allows it inside the app's frame
   const full = document.getElementById("full");

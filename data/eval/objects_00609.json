@@ -233,7 +233,7 @@
     ]
   },
   {
-    "object": "chair",
+    "object": "chair", 
     "detected_frames": 4,
     "ranges": [
       [
