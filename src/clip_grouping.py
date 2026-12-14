@@ -124,7 +124,7 @@ def group_matching_frames(
 
             duration = float(first_record["duration_sec"])
 
-            #find start and end timestamp, padded by 1s
+            #find start and end timestamp, padded by half the sampling interval (1 s at 2 s sampling)
             start_sec = max(
                 0.0,
                 float(first_record["timestamp_sec"])
