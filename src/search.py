@@ -3,7 +3,6 @@
 from __future__ import annotations
 from src.clip_grouping import group_matching_frames
 
-import json
 import re
 from pathlib import Path
 from typing import Any, Protocol
@@ -172,17 +171,13 @@ def load_faiss_index(index_dir: Path) -> tuple[faiss.Index, list[dict[str, Any]]
     Return FAISS index and list of metadata dictionaries
     """
     index_path = index_dir / INDEX_FILENAME
-    #meta_path = index_dir / METADATA_FILENAME
     if not index_path.is_file():
         raise FileNotFoundError(
             f"FAISS index not found: {index_path}. Run: python -m src.main index"
         )
-    # if not meta_path.is_file():
-    #     raise FileNotFoundError(f"Index metadata not found: {meta_path}")
-    #get faiss index matched and metadata
 
+    #frame metadata comes from SQLite, in FAISS id order
     index = faiss.read_index(str(index_path))
-    #records = json.loads(meta_path.read_text(encoding="utf-8"))
     records = get_all_frame_metadata()
     if index.ntotal != len(records):
         raise RuntimeError(
