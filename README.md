@@ -39,6 +39,16 @@ The reference frame embeddings for search's stand-out check (`data/reference/`, 
 
 The Streamlit GUI needs Streamlit 1.67 or later.
 
+## Run the GUI
+
+With the virtual environment active, from the project root:
+
+```bash
+streamlit run app.py
+```
+
+The app opens in your browser at `http://localhost:8501`. Add videos on the **Add videos** page, then search them on the **Search** page. See [GUI](#gui) for details on each page. To use the command line instead, follow the steps below.
+
 ## Input videos
 
 Place files in `data/videos/`. Supported formats: **MP4**, **AVI**, **MOV**.
