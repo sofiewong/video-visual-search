@@ -11,7 +11,6 @@ Thumbs.db
 data/videos/*
 !data/videos/.gitkeep
 data/processed/frames/*
-!data/processed/frames/.gitkeep
 # generated SQLite metadata, plus its journal/WAL files
 data/processed/metadata.db*
 data/index/
@@ -27,7 +26,6 @@ data/eval/*
 !data/eval/objects_*.json
 data/eval_holdout/*
 !data/eval_holdout/queries_*.json
-!data/eval_holdout/controls_all.json
 !data/eval_holdout/objects_*.json
 data/qvh/
 data/tao/
