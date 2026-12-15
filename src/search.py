@@ -81,8 +81,9 @@ STOPWORDS = frozenset({
 # Weight of the YOLO score added to each frame's CLIP score when the query
 # names a COCO object: final = clip + YOLO_WEIGHT * yolo. CLIP scores span
 # about 0.15-0.35, so a small weight nudges frames that contain the object
-# into the match margin without swamping CLIP. Tuned together with
-# SCORE_FLOOR and MATCH_MARGIN for the best macro F1 over the four evaluation videos.
+# into the match margin without swamping CLIP. Kept small so CLIP does most
+# of the work: with SCORE_FLOOR and MATCH_MARGIN, it is within 0.03 macro F1
+# of the grid search's best on the tuning videos and QVHighlights.
 YOLO_WEIGHT = 0.03
 # Lowest YOLO confidence that counts as the object being in a frame
 YOLO_MIN_CONFIDENCE = 0.25
