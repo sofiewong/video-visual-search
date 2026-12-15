@@ -14,8 +14,7 @@ library of them as in the app.
 Each query is scored on its own video (as in src/evaluate.py), and with the
 standard QVHighlights metric, R1@0.5 and R1@0.7: whether search's top clip
 overlaps a labelled moment with an IoU of at least 0.5 or 0.7. The floor,
-margin, and YOLO weight are tuned with the same sweeps as src/evaluate.py,
-and a 2-fold check tunes on half of the videos and scores the other half.
+margin, and YOLO weight are tuned with the same sweeps as src/evaluate.py.
 Every query really appears in its video, so the stand-out check is measured
 by how many real queries it rejects.
 
@@ -29,7 +28,6 @@ Dataset: https://github.com/jayleicn/moment_detr (annotations CC BY-NC-SA
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sys
 import tarfile
@@ -135,11 +133,6 @@ def stream_videos(qvh_dir: Path, annotations: dict[str, list[dict]], count: int)
 def youtube_id(vid: str) -> str:
     """The YouTube video a clip ID comes from: several 150 s clips can share one."""
     return vid.rsplit("_", 2)[0]
-
-
-def fold_of(vid: str) -> int:
-    """0 or 1, fixed per YouTube video, so clips of one video stay in the same fold."""
-    return hashlib.sha1(youtube_id(vid).encode()).digest()[0] % 2
 
 
 def in_windows(t: float, windows: list[list[float]]) -> bool:
@@ -264,21 +257,6 @@ def evaluate_qvh(qvh_dir: Path, videos: list[Path], annotations: dict[str, list[
     print("Tuning floor, margin, and YOLO weight...", flush=True)
     sweep = MaskCache(cases)
     everything = list(range(len(cases)))
-    folds = []
-    for fold in (0, 1):
-        test = [i for i in everything if fold_of(cases[i]["sample"]) == fold]
-        train = [i for i in everything if fold_of(cases[i]["sample"]) != fold]
-        if not test or not train:
-            continue
-        tuned = joint_tuning(sweep, train)["best"]
-        folds.append({
-            "fold": fold,
-            "num_test_queries": len(test),
-            "tuned_on_other_half": tuned,
-            "current_on_this_half": sweep.macro(test, YOLO_WEIGHT, SCORE_FLOOR, MATCH_MARGIN),
-            "tuned_on_this_half": sweep.macro(test, tuned["weight"], tuned["floor"],
-                                              tuned["margin"]),
-        })
     return {
         "num_videos": len(all_videos),
         "num_frames": len(records),
@@ -287,7 +265,6 @@ def evaluate_qvh(qvh_dir: Path, videos: list[Path], annotations: dict[str, list[
         "yolo_sweep": [{"weight": float(w), **sweep.macro(everything, w, SCORE_FLOOR,
                                                            MATCH_MARGIN)}
                        for w in SWEEP_YOLO_WEIGHTS],
-        "folds": folds,
     }
 
 
@@ -374,16 +351,7 @@ def format_report(results: dict) -> str:
         f"{current['margin']:.3f}: F1 {current['macro_f1']:.3f}, mAP {current['map']:.3f}",
         f"  best:    weight {best['weight']:.2f}, floor {best['floor']:.2f}, margin "
         f"{best['margin']:.3f}: F1 {best['macro_f1']:.3f}, mAP {best['map']:.3f}",
-        "",
-        "2-fold check (tuned on one half of the YouTube videos, scored on the other):",
     ]
-    for fold in results["folds"]:
-        tuned = fold["tuned_on_other_half"]
-        lines.append(
-            f"  half {fold['fold']} ({fold['num_test_queries']} queries): current F1 "
-            f"{fold['current_on_this_half']['macro_f1']:.3f} | tuned on the other half "
-            f"(weight {tuned['weight']:.2f}, floor {tuned['floor']:.2f}, margin "
-            f"{tuned['margin']:.3f}) F1 {fold['tuned_on_this_half']['macro_f1']:.3f}")
     return "\n".join(lines)
 
 

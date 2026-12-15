@@ -380,13 +380,11 @@ It then compares CLIP + YOLO against CLIP alone, over all queries and over the q
 
 **Joint tuning.** For each YOLO weight, it tries floors from `0.18` to `0.30` and margins from `0.005` to `0.08`, and keeps the pair with the best macro F1 over all queries of all videos. The weight with the best macro F1 wins, and the report says when it differs from `YOLO_WEIGHT`, `SCORE_FLOOR`, and `MATCH_MARGIN`.
 
-Controls appear under each video, in the summary ("Controls returning nothing"), in a `ctrl` column of the joint tuning table, and in the cross-video check. The frames of a failed control are saved in its `fp` folder.
+Controls appear under each video, in the summary ("Controls returning nothing"), and in a `ctrl` column of the joint tuning table. The frames of a failed control are saved in its `fp` folder.
 
 **Global controls.** `data/eval/controls_all.json` lists prompts that no evaluation video shows. Each is searched across all the videos with every cutoff on, exactly as the app searches a library, and passes when search returns nothing. The per-video controls are only 5 prompts repeated, and the floor and stand-out cutoff were chosen with them in view; the global controls were not used for any tuning, so they measure false positives on prompts search has never been fitted to. Each was checked against the videos by eye (a contact sheet of every video, and each prompt's best-matching frames), and prompts that were too close to call, such as "a birthday cake" next to the food video's cake slices, were left out. They are marked `"kind": "near"` when close to something a video does show (a crane next to the excavators, sushi next to the food) and `"far"` otherwise. Do not tune on them; once a setting is chosen to pass them, they stop measuring anything new.
 
 **Confidence intervals.** Every macro score comes with a 95% bootstrap interval, computed two ways. *By query* resamples the queries with replacement 10,000 times. *By video* resamples the four videos first and then the queries within each chosen video, because queries of one video share its footage and are not independent; with only four videos this interval is much wider, and it is the honest one. Comparisons (CLIP + YOLO against CLIP alone, with against without the stand-out check) are intervals of the per-query difference, so each query is compared with itself: an interval containing 0 means no measurable effect. Control pass rates use a Wilson score interval, which stays honest when every control passes.
-
-**Cross-video check.** With several videos, it tunes on all videos but one and scores the one left out, next to the current settings and settings tuned on that video itself. Settings tuned on other videos show how well tuning carries over to a new video.
 
 ### Results
 
@@ -518,24 +516,13 @@ On a separate check of every (query, video) pair, whether the video's best frame
 
 Floor 0.25 cuts false positives across videos compared with 0.24 (four fewer controls returning clips) at a higher F1, which is why search keeps it. Higher floors reject no more controls. Before clips grew, requiring 3 frames per clip instead of 2 dropped precision to about 0.52, because short real moments disappear; turning the video margin off dropped precision to 0.43, and tightening it to 0.01 dropped the right video for more queries.
 
-The cross-video check (macro F1; settings tuned on the other three videos, scored on the one left out; clips grown to 0.06 throughout):
-
-| Video | Current settings | Tuned on the other videos | Tuned on itself |
-| --- | --- | --- | --- |
-| 0 | 0.574 | 0.599 | 0.656 |
-| 1063 | 0.499 | 0.348 | 0.595 |
-| 609 | 0.872 | 0.890 | 0.930 |
-| 1735 | 0.783 | 0.734 | 0.832 |
-
-(These sweeps leave out the stand-out check, so sample 0's current score is higher than in the per-video table.) Tuned for F1 on any three videos, the floor stays at 0.21–0.25 and the margin at 0.035, just below the current 0.040: with clips growing, the margin only has to pick the frames that start a clip. The YOLO weight is not stable: tuned without sample 1063 it lands on 0.15, which drops sample 1063 to 0.348, since YOLO misses the husky in most of its frames.
-
 Joint tuning for F1 within each video finds weight 0.04, floor 0.24, margin 0.020 (F1 0.729, mAP 0.820, 14/20 controls), against 0.701, 0.818, and 16/20 for the current settings (without the stand-out check). A narrower margin works because growing then recovers the rest of each scene; across a library it gives about the same F1 as the current 0.040 (above). Search keeps 0.040 rather than re-tune on 57 queries. With 57 queries on four videos, treat the tuned values as a reasonable default rather than a general result; QVHighlights, with twice as many queries on thirty times as many videos, is the larger check.
 
 Results are saved to `data/eval/results/`:
 
 ```
 data/eval/results/
-  results.json                      # all scores, sweeps, joint tuning, cross-video check, index times,
+  results.json                      # all scores, sweeps, joint tuning, index times,
                                     #   global controls, and confidence intervals
   per_query_precision_recall.png
   per_query_ap_iou.png
@@ -577,7 +564,7 @@ The 84 queries and 28 controls are searched together, each query scored on its o
 - **The stand-out check** costs 0.008 F1 (it rejected "Gate" and "Truck" on the pond video, which would score 0.15 and 0.53 without it).
 - **YOLO** again changes little: F1 −0.007 (−0.039 to +0.016) and AP +0.014 (+0.001 to +0.028).
 
-Tuned on these six videos, the best settings would be weight 0.02, floor 0.18, and margin 0.020 (F1 0.540), with none of the 28 controls returning nothing: the same trade as before, recall bought with controls. Tuned on the other five videos, the hike and pond videos gain (0.64 → 0.76 and 0.27 → 0.33) and the others change by less than 0.07. Search keeps its settings; the held-out scores are reported as they are.
+Tuned on these six videos, the best settings would be weight 0.02, floor 0.18, and margin 0.020 (F1 0.540), with none of the 28 controls returning nothing: the same trade as before, recall bought with controls. Search keeps its settings; the held-out scores are reported as they are.
 
 Results are saved to `data/eval_holdout/results/`, in the same layout as `data/eval/results/`.
 
@@ -590,7 +577,7 @@ python -m src.evaluate_qvh                 # 120 videos, about 1.2 GB
 python -m src.evaluate_qvh --videos 200
 ```
 
-The official video archive is a single 144 GB `.tar.gz`, which cannot be read from the middle, so the videos are streamed from its start and kept until `--videos` of them are saved. The archive is in random order, so they are a random sample. Only videos with published labels (the train and val splits; the test split's are withheld) are kept; since search is not trained, using train-split labels for evaluation is fine. All of them are indexed together in `data/qvh/`. Each query is scored on its own video as in the hand-annotated evaluation, and also with QVHighlights' standard **R1@0.5 / R1@0.7**: whether search's top clip overlaps a labelled moment with an IoU of at least 0.5 or 0.7. The floor, margin, and YOLO weight are tuned with the same sweeps, and a **2-fold check** tunes on half of the YouTube videos and scores the other half. Every query really appears in its video, so the stand-out check is measured by how many real queries it wrongly rejects. The dataset is for research use only (annotations CC BY-NC-SA 4.0).
+The official video archive is a single 144 GB `.tar.gz`, which cannot be read from the middle, so the videos are streamed from its start and kept until `--videos` of them are saved. The archive is in random order, so they are a random sample. Only videos with published labels (the train and val splits; the test split's are withheld) are kept; since search is not trained, using train-split labels for evaluation is fine. All of them are indexed together in `data/qvh/`. Each query is scored on its own video as in the hand-annotated evaluation, and also with QVHighlights' standard **R1@0.5 / R1@0.7**: whether search's top clip overlaps a labelled moment with an IoU of at least 0.5 or 0.7. The floor, margin, and YOLO weight are tuned with the same sweeps. Every query really appears in its video, so the stand-out check is measured by how many real queries it wrongly rejects. The dataset is for research use only (annotations CC BY-NC-SA 4.0).
 
 On 120 videos (8,956 frames, 122 queries; 95% bootstrap intervals by query), with the current settings (margin 0.040, clips grown to 0.06, stand-out 2.5), and, before clips grew, the same margin and the wider margin QVHighlights then preferred:
 
@@ -609,7 +596,6 @@ Growing clips raised F1 by 0.063 (95% interval +0.030 to +0.097), slightly more 
 What it showed about the settings, on far more independent videos than the hand-annotated set:
 
 - **The stand-out check at 3.0 cost measurable F1.** It wrongly rejects 10.7% of real queries (2.5 rejects 3.3%). Before clips grew, F1 rose from 0.531 at 3.0 to 0.566 at 2.5 (+0.035, 95% interval +0.012 to +0.063) and to 0.582 without the check. On the global controls, 2.5 rejects exactly as many as 3.0 (11 of 18 return nothing at both; 10 without the check), so search uses 2.5. On the hand-annotated videos, 3.0 rejects two more per-video controls (18 of 20 against 16) and gives slightly better precision across videos (0.661 against 0.646).
-- **Settings tuned here carry over.** Tuned on either half of the YouTube videos, the best margin is 0.030–0.040 (floor 0.22) with clips growing, and it changes F1 on the other half by +0.005 and +0.019 (0.632 → 0.637 and 0.662 → 0.681). Before clips grew, the halves preferred margins of 0.055–0.065; growing now supplies that recall.
 - **YOLO makes no measurable difference.** F1 stays within 0.624–0.650 for weights 0 to 0.06, and its AP gain is +0.006 (−0.003 to +0.014), as on the hand-annotated videos.
 
 Results are saved to `data/qvh/results/results.json`, with every query's scores.

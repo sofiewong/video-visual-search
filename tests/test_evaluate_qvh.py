@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.evaluate_qvh import fold_of, in_windows, window_iou, youtube_id
+from src.evaluate_qvh import in_windows, window_iou, youtube_id
 
 
 def test_in_windows_uses_half_open_2s_clips() -> None:
@@ -28,8 +28,3 @@ def test_window_iou() -> None:
 def test_youtube_id_keeps_underscores_in_the_id() -> None:
     assert youtube_id("NUsG9BgSes0_210.0_360.0") == "NUsG9BgSes0"
     assert youtube_id("_i9qWLsZToY_660.0_810.0") == "_i9qWLsZToY"
-
-
-def test_clips_of_one_youtube_video_share_a_fold() -> None:
-    assert fold_of("NUsG9BgSes0_210.0_360.0") == fold_of("NUsG9BgSes0_60.0_210.0")
-    assert fold_of("NUsG9BgSes0_210.0_360.0") in (0, 1)

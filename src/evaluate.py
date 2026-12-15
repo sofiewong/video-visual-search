@@ -10,8 +10,7 @@ A query whose ranges are an empty list ([]) is a control: something the
 video never shows, so search should return nothing for it.
 
 Several samples are evaluated together: thresholds and the YOLO weight are
-tuned on the queries of all videos, and a cross-video check tunes on all
-but one video and scores the one left out.
+tuned on the queries of all videos.
 
 Everything is written to data/eval/, so the main index and metadata.db are
 never touched.
@@ -469,8 +468,7 @@ def evaluate(eval_dir: Path, videos: list[dict], encoder,
     videos: one dict per sample with "sample", "video_id", "metadata", and "queries"
     global_controls: queries that no evaluation video shows, searched across
     all of them as the app does (see load_global_controls)
-    Threshold and YOLO weight sweeps pool the queries of all videos, and the
-    cross-video check tunes on all but one video and scores the one left out.
+    Threshold and YOLO weight sweeps pool the queries of all videos.
     Every macro score gets a bootstrap confidence interval.
     """
     index_dir = eval_dir / "index"
@@ -671,7 +669,6 @@ def evaluate(eval_dir: Path, videos: list[dict], encoder,
         "levels": levels,
         "yolo_sweep": yolo_weight_curve(sweep, everything),
         "joint": joint,
-        "cross_video": cross_video_check(sweep, cases, control_cases),
     }
 
 
@@ -837,45 +834,6 @@ def joint_tuning(sweep: MaskCache, idxs: list[int], control_idxs: list[int] = ()
             list(control_idxs), point["weight"], point["floor"], point["margin"])
     return {"curve": curve, "best": best, "current": current,
             "num_controls": len(control_idxs)}
-
-
-def cross_video_check(sweep: MaskCache, cases: list[dict],
-                      control_cases: list[dict] = ()) -> list[dict]:
-    """
-    Tune the YOLO weight, floor, and margin on every other video, then score
-    the video left out, to see whether tuned settings carry over to new
-    videos. Also reports the current settings and settings tuned on the
-    video itself (an upper bound, since it is tuned on its own answers).
-    """
-    samples = sorted({case["sample"] for case in cases})
-    if len(samples) < 2:
-        return []
-    checks = []
-    for sample in samples:
-        test = [i for i, case in enumerate(cases) if case["sample"] == sample]
-        train = [i for i, case in enumerate(cases) if case["sample"] != sample]
-        test_controls = [len(cases) + j for j, case in enumerate(control_cases)
-                         if case["sample"] == sample]
-        others = joint_tuning(sweep, train)["best"]
-        itself = joint_tuning(sweep, test)["best"]
-
-        def passed(point: dict) -> int:
-            return sweep.controls_passed(test_controls, point["weight"], point["floor"],
-                                         point["margin"])
-
-        current = {"weight": YOLO_WEIGHT, "floor": SCORE_FLOOR, "margin": MATCH_MARGIN}
-        checks.append({
-            "sample": sample,
-            "num_queries": len(test),
-            "num_controls": len(test_controls),
-            "current": {**sweep.macro(test, YOLO_WEIGHT, SCORE_FLOOR, MATCH_MARGIN),
-                        "controls_passed": passed(current)},
-            "tuned_on_others": {**others, **sweep.macro(test, others["weight"],
-                                                        others["floor"], others["margin"]),
-                                "controls_passed": passed(others)},
-            "tuned_on_itself": {**itself, "controls_passed": passed(itself)},
-        })
-    return checks
 
 
 def load_global_controls(path: Path) -> list[dict]:
@@ -1289,16 +1247,20 @@ def plot_results(results: dict, out_dir: Path) -> list[Path]:
     #F1 at each margin, one line per complexity level
     fig, ax = plt.subplots(figsize=(6.5, 4.5), facecolor=COLORS["surface"])
     _style_axes(ax)
-    for level, curve in curves.items():
+    for row, (level, curve) in enumerate(curves.items()):
         color = LEVEL_COLORS[level]
         ax.plot([p["margin"] for p in curve], [p["f1"] for p in curve],
                 color=color, linewidth=2, label=f"{level.capitalize()} prompts")
         point = min(curve, key=lambda p: abs(p["margin"] - MATCH_MARGIN))
         ax.scatter([point["margin"]], [point["f1"]], s=60, zorder=3,
                    color=color, edgecolor=COLORS["surface"], linewidth=2)
-        ax.annotate(f"F1={point['f1']:.2f}",
-                    (point["margin"], point["f1"]), xytext=(6, 6),
-                    textcoords="offset points", fontsize=8, color=COLORS["text"])
+        #F1 at the search margin, stacked in the empty space above the lines,
+        #since the levels' points can sit too close together to label in place
+        y = 0.89 - 0.055 * row
+        ax.scatter([MATCH_MARGIN + 0.0022], [y], s=30, color=color, zorder=3)
+        ax.annotate(f"{level.capitalize()}: F1 = {point['f1']:.2f}", (MATCH_MARGIN + 0.0022, y),
+                    xytext=(7, 0), textcoords="offset points", va="center",
+                    fontsize=8, color=COLORS["text"])
     ax.axvline(MATCH_MARGIN, color=COLORS["muted"], linewidth=1, linestyle=":")
     ax.annotate(f"search {MATCH_MARGIN:.3f}", (MATCH_MARGIN, 0.96), xytext=(6, 0),
                 textcoords="offset points", fontsize=8, color=COLORS["muted"])
@@ -1539,22 +1501,6 @@ def format_report(results: dict) -> str:
     if any(abs(best[k] - current[k]) > 1e-9 for k in ("weight", "floor", "margin")):
         lines.append(f"  Best: {_format_settings(best)} (update YOLO_WEIGHT, SCORE_FLOOR, "
                      "and MATCH_MARGIN in src/search.py to use them)")
-
-    checks = results.get("cross_video", [])
-    if checks:
-        lines += ["", "Cross-video check (macro F1 on each video; settings tuned without it "
-                      "show how well tuning carries over):"]
-        for check in checks:
-            others, itself = check["tuned_on_others"], check["tuned_on_itself"]
-            ctrl = lambda point: (f", ctrl {point['controls_passed']}/{check['num_controls']}"
-                                  if check.get("num_controls") else "")
-            lines.append(
-                f"  video {check['sample']} ({check['num_queries']} queries): "
-                f"current {check['current']['macro_f1']:.3f}{ctrl(check['current'])}  |  "
-                f"tuned on other videos {others['macro_f1']:.3f}{ctrl(others)} "
-                f"({_format_settings(others)})  |  "
-                f"tuned on itself {itself['macro_f1']:.3f}{ctrl(itself)} ({_format_settings(itself)})"
-            )
     return "\n".join(lines)
 
 
